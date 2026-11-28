@@ -7,14 +7,14 @@ delivery, mixed hives, shell doorbell) is in [ARCHITECTURE.md §7.2 and §8](ARC
 
 | Action | `claude-code` | `antigravity` | `opencode` |
 |---|---|---|---|
-| Prime's doorbell address | its session name (`ListAgents` prints "This session is …") | its Conversation ID from `<user_information>` (and `@coordinator` on the swarm board) | its OpenCode session ID (`ses_...`, from `opencode session list --format json` or `GET /session`) |
-| Doorbell, same harness | `SendMessage` with `to` = address | `post_message(text="@<swarm_name> ...")` (resolve handle via `whois <agent> --swarm-name`; `@coordinator` for Prime) | `core.py doorbell <agent> "<msg>" --from <you>` (`POST /session/{sid}/prompt_async`) |
+| Prime's doorbell address | its session name (`ListAgents` prints "This session is …") | its Conversation ID from `<user_information>` | its OpenCode session ID (`ses_...`, from `opencode session list --format json` or `GET /session`) |
+| Doorbell, same harness | `SendMessage` with `to` = address | `core.py doorbell <agent> "<msg>" --from <you>` (`agentapi send-message <conversation_id>`) | `core.py doorbell <agent> "<msg>" --from <you>` (`POST /session/{sid}/prompt_async`) |
 | Doorbell, any harness | `core.py doorbell <agent> "<msg>" --from <you>` | same (`agentapi send-message <conversation_id>`) | same (`POST /session/{sid}/prompt_async`) |
-| Spawn a team | `spawn-team` launches and binds every role | `spawn-team` writes `role_context.generated.md` and prints a plan: `swarm(**spec['swarm_add'])` per spec, then `activate-team` with the returned `conversation_id` UUIDs | `spawn-team` writes `role_context.generated.md`, creates sessions via `POST /session` + `prompt_async`, and binds every role |
-| Stop a team | `stop-team` stops every session and disables the team | `stop-team` prints a plan: `swarm(action="kill", name=...)` per worker, then `disable-team`; the team stays active until then | `stop-team` aborts & deletes every session (`POST /abort` + `DELETE`) and disables the team |
-| Check roles are running | `liveness [team]` checks `claude agents --json`; exits 1 if a role is gone | `liveness` prints a plan: `swarm(action="status")` | `liveness [team]` checks `GET /experimental/session` + `/session/status`; exits 1 if a role is gone |
+| Spawn a team | `spawn-team` launches and binds every role | `spawn-team` writes `role_context.generated.md`, spawns each role via `agentapi new-conversation`, and binds every `conversationId` | `spawn-team` writes `role_context.generated.md`, creates sessions via `POST /session` + `prompt_async`, and binds every role |
+| Stop a team | `stop-team` stops every session and disables the team | `stop-team` disables the team directly (`agentapi` has no delete RPC; parked idle conversations consume zero tokens) | `stop-team` aborts & deletes every session (`POST /abort` + `DELETE`) and disables the team |
+| Check roles are running | `liveness [team]` checks `claude agents --json`; exits 1 if a role is gone | `liveness [team]` checks `agentapi get-conversation-metadata <uuid>`; exits 1 if a role is gone | `liveness [team]` checks `GET /experimental/session` + `/session/status`; exits 1 if a role is gone |
 | Safety heartbeat | `CronCreate` | `schedule` | host-side cron/timer calling `core.py doorbell ultron-prime "..."` (roles monitored by Prime's Safety Cron) |
-| Model tiers `small` / `medium` / `large` | haiku / sonnet / opus | `gemini-4-hydrogen-medium` / `inherit` / `gemini-4-argon-medium` (plus any explicit `swarm` model ID via `--model` or `set-model`) | explicit `provider/model` (e.g. `ollama/qwen3-coder:32b`), `inherit` (`opencode.json` default), or `ULTRON_OPENCODE_MODEL_{SMALL,MEDIUM,LARGE}` (fails loud if unset) |
+| Model tiers `small` / `medium` / `large` | haiku / sonnet / opus | `gemini-4-hydrogen-medium` / `inherit` / `gemini-4-argon-medium` (plus any explicit Antigravity model ID via `--model` or `set-model`) | explicit `provider/model` (e.g. `ollama/qwen3-coder:32b`), `inherit` (`opencode.json` default), or `ULTRON_OPENCODE_MODEL_{SMALL,MEDIUM,LARGE}` (fails loud if unset) |
 
 ## Claude Code requirements
 
@@ -32,23 +32,22 @@ Sessions are named `ultron--<team>--<role>`; that name is the role's doorbell ad
 
 ## Antigravity requirements
 
-- **Shell doorbell:** `agentapi` on `PATH` or at `~/.gemini/antigravity/bin/agentapi`, and a running
-  Antigravity (a `~/.gemini/antigravity/daemon/hub_*.json` with a live `pid`).
-- **Liveness probing:** Shell-based probes (`core.py liveness`, `core.py directory`) report `unknown`
-  for Antigravity roles because `agentapi` does not expose a conversation/subagent listing command
-  (it only supports `get-conversation-metadata`, `new-conversation`, and `send-message`). Within an
-  Antigravity Prime conversation, live worker status (`waiting`, `working`, `stopped`, `killed`) is
-  inspected using `swarm(action="status")`.
-- An Antigravity team is spawned by an Antigravity Prime only.
-- **Swarm roster names & role context:** Each role maps deterministically to a `<= 24`-char
-  `swarm` roster name (`@<swarm_name>`, surfaced in `whois --swarm-name` and `directory`). Full
-  charters are written to `<role_dir>/role_context.generated.md` so public swarm briefs stay short.
-- **Model mapping & explicit IDs:** Antigravity's `swarm` adapter maps portable tiers to
-  `small -> gemini-4-hydrogen-medium`, `medium -> inherit` (omits `model` so workers follow Prime's
-  active model), and `large -> gemini-4-argon-medium`. Any explicit model ID from
-  `swarm(action="models", all=true)` (e.g. `gemini-4-argon-high`, `gemini-4-neon-xhigh`,
-  `claude-opus-5-5-high`) can also be passed via `--model` or updated with `core.py set-model`.
-  Live waiting workers can be hot-switched via `swarm(action="model", name=..., model=...)`.
+- **CLI daemon (`agentapi`):** `agentapi` on `PATH` or at `~/.gemini/antigravity/bin/agentapi`, and
+  a running Antigravity app (a `~/.gemini/antigravity/daemon/hub_*.json` with a live `pid`).
+- **Any-Prime CLI spawning (`launches_from_cli = True`):** `spawn-team` launches each role directly
+  via `agentapi new-conversation --title=ultron--<team>--<role> [--model=<model_id>]` and binds the
+  returned `conversationId` UUIDs in one step — so an Antigravity, Claude Code, or OpenCode Prime
+  can all spawn Antigravity teams from the CLI. Full charters are written to
+  `<role_dir>/role_context.generated.md`.
+- **Liveness & teardown:** `liveness` probes each active role via
+  `agentapi get-conversation-metadata <uuid>`. Because `agentapi` does not expose a `delete`/`abort`
+  command, `stop-team` marks the team `disabled` directly (parked idle conversations consume zero
+  tokens, though they remain in the Antigravity UI sidebar until manually archived/deleted).
+- **Model mapping & explicit IDs:** Portable tiers map to `small -> gemini-4-hydrogen-medium`,
+  `medium -> inherit` (omits `--model`), and `large -> gemini-4-argon-medium`. Any explicit
+  Antigravity model ID (e.g. `gemini-4-argon-high`, `gemini-4-neon-xhigh`, `gemini-3.8-flash-low`)
+  can be passed via `--model` or updated with `core.py set-model`.
+- `workspace_mode: branch` is not supported yet.
 
 ## OpenCode requirements
 
@@ -83,8 +82,8 @@ Sessions are named `ultron--<team>--<role>`; that name is the role's doorbell ad
 
 ## Mixed hives
 
-All three harnesses (`antigravity`, `claude-code`, `opencode`) can coexist in one ULTRON Hive.
-`claude-code` and `opencode` both launch from the CLI (`launches_from_cli = True`), so a Prime on
-any harness can spawn and doorbell Claude Code and OpenCode teams directly. Before spawning Claude
-Code roles from an Antigravity shell, check `ps eww` for a `claude daemon`: one started from that
-shell passes its `ANTIGRAVITY_*` variables to every role.
+All three harnesses (`antigravity`, `claude-code`, `opencode`) can coexist in one ULTRON Hive, and
+**all three launch directly from the CLI (`launches_from_cli = True`)**, completing the full
+any-Prime × any-Team matrix. Before spawning Claude Code roles from an Antigravity shell, check
+`ps eww` for a `claude daemon`: one started from that shell passes its `ANTIGRAVITY_*` variables to
+every role.

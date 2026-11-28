@@ -506,10 +506,10 @@ If a developer switches Git branches or runs `git checkout`, an entire team dire
 1. The harness is the team's `harness`, else Prime's (§8.1).
 2. Refused if the team is active, its parent is disabled, or Prime's harness cannot launch the team's harness (only Claude Code launches from the CLI; an Antigravity team needs an Antigravity Prime).
 3. **Claude Code:** preflight (no `CLAUDE.md`/`CLAUDE.local.md` at or above the role folder; charter contains the role-context import; `workspace_mode` is not `branch`), write the generated role files (§3.4), run `claude --bg` per role in its role folder (lead first), then `activate-team` with session names and IDs. A failed launch stops the roles already started.
-4. **Antigravity:** writes `<role_dir>/role_context.generated.md` for each role and returns a plan (`swarm(action="add", ...)` payloads with short briefs); ULTRON PRIME carries it out and binds the returned `conversation_id` UUIDs with `activate-team`.
+4. **Antigravity:** writes `<role_dir>/role_context.generated.md` for each role, launches top-level conversations via `agentapi new-conversation --title=ultron--<team>--<role> [--model=<model_id>]`, and binds the returned `conversationId` UUIDs via `activate-team` in one step (`launches_from_cli = True`).
 
 ### 5.6 Liveness (`liveness [team]`)
-Checks every active role's session against its harness. Claude Code: the recorded `session_id` must appear in `claude agents --json` with a `pid`; a missing one is `gone` and the command exits 1. Antigravity: returns a `swarm(action="status")` check for Prime. A `gone` role is restored with `stop-team`, then `spawn-team`. ULTRON PRIME's safety heartbeat runs it.
+Checks every active role's session against its harness. Claude Code: `claude agents --json` with a `pid`. Antigravity: `agentapi get-conversation-metadata <uuid>`. OpenCode: `GET /experimental/session` + `/session/status`. A missing role is `gone` and the command exits 1; restore with `stop-team`, then `spawn-team`. ULTRON PRIME's safety heartbeat runs it.
 
 ---
 
@@ -662,7 +662,7 @@ All harnesses render one template, `role_context.md.tmpl`, with harness placehol
 
 ### 8.4 Mixed Hives
 - Each team runs on one harness; teams under one Prime may differ (`create-team --harness`, `set-harness`).
-- Prime spawns a team on another harness only if that harness launches from the CLI (today: `claude-code` and `opencode`).
+- All three harnesses (`antigravity`, `claude-code`, `opencode`) have `launches_from_cli = True`, so a Prime on any harness can spawn teams on any harness directly from the CLI.
 - Cross-team doorbells use the shell doorbell (§7.2); `opencode` can target either a local or remote `ULTRON_OPENCODE_URL` server.
 - `liveness` probes each harness separately; `stop-team --cascade` refuses a subtree spanning harnesses.
 
