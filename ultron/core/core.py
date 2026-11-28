@@ -58,10 +58,10 @@ OPENCODE_MODEL_TIER_ENVS = {
     "medium": "ULTRON_OPENCODE_MODEL_MEDIUM",
     "large": "ULTRON_OPENCODE_MODEL_LARGE",
 }
-# Antigravity native `swarm` supports the full model roster (`swarm(action="models", all=true)`).
+# Antigravity `agentapi new-conversation --model=<model_id>` supports the full model roster.
 # Map portable tiers to balanced defaults while also allowing explicit model IDs via --model / set-model:
 # - small  -> gemini-4-hydrogen-medium
-# - medium -> inherit (omits `model` in swarm(action="add") so workers follow Prime's active model)
+# - medium -> inherit (omits `--model` in agentapi new-conversation so workers use default model)
 # - large  -> gemini-4-argon-medium
 ANTIGRAVITY_MODEL_FOR_TIER = {
     "small": "gemini-4-hydrogen-medium",
@@ -220,9 +220,9 @@ def resolve_opencode_model(model: str) -> Optional[Dict[str, str]]:
 
 
 def resolve_antigravity_model(model: str) -> Optional[str]:
-    """Resolve a normalized model tier or explicit model ID for Antigravity swarm(action='add').
+    """Resolve a normalized model tier or explicit model ID for Antigravity `agentapi new-conversation`.
 
-    Returns None when the worker should inherit Prime's active model (omit `model`).
+    Returns None when `--model` should be omitted (inherit default model).
     """
     if model == "inherit":
         return None
