@@ -2660,6 +2660,51 @@ class AntigravitySwarmTestCase(unittest.TestCase):
         dev_entry = self.core.directory("xcom/dev", no_probe=True)
         self.assertEqual(dev_entry["swarm_name"], "xcom-dev")
 
+    def test_opencode_prime_can_spawn_antigravity_team_and_edge_cases(self) -> None:
+        fake_agentapi = self.root / "fake_agentapi"
+        fake_agentapi.write_text(FAKE_AGENTAPI, encoding="utf-8")
+        fake_agentapi.chmod(0o755)
+        call_log = self.root / "agentapi_calls.jsonl"
+        env = {
+            "ULTRON_AGENTAPI_BIN": str(fake_agentapi),
+            "FAKE_AGENTAPI_LOG": str(call_log),
+            "ANTIGRAVITY_LS_ADDRESS": "localhost:12345",
+            "ANTIGRAVITY_CSRF_TOKEN": "test-csrf",
+        }
+        with mock.patch.dict(os.environ, env):
+            self.core.register_prime("ses_opencode_prime", harness="opencode")
+            self.core.create_team(
+                slug="agy-pod", name="AGY Pod", mission="Test any-Prime spawn",
+                default_model="gemini-4-hydrogen-medium", harness="antigravity",
+            )
+            spawned = self.core.spawn_team("agy-pod")
+            self.assertEqual(spawned["harness"], "antigravity")
+            self.assertEqual(spawned["status"], "active")
+            self.assertEqual(spawned["sessions"][0]["session_id"], "agy-uuid-0001")
+
+            # Liveness CLI exits 1 when get-conversation-metadata reports gone
+            with mock.patch.dict(os.environ, {"FAKE_AGENTAPI_DEAD": "agy-uuid-0001"}):
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err):
+                    rc = ultron_main(["--root", str(self.root), "liveness", "agy-pod"])
+                self.assertEqual(rc, 1)
+                self.assertIn("gone", out.getvalue())
+
+            # branch workspace mode refused
+            self.core.create_team(
+                slug="agy-br", name="Branch", mission="m",
+                workspace_mode="branch", harness="antigravity",
+            )
+            with self.assertRaisesRegex(ValueError, "branch"):
+                self.core.spawn_team("agy-br")
+
+            # agentapi failure leaves team disabled
+            self.core.create_team(slug="agy-fail", name="Fail", mission="m", harness="antigravity")
+            with mock.patch.dict(os.environ, {"FAKE_AGENTAPI_FAIL_NEW": "1"}):
+                with self.assertRaisesRegex(RuntimeError, "agentapi new-conversation failed"):
+                    self.core.spawn_team("agy-fail")
+            self.assertEqual(self.core.get_team("agy-fail")["status"], "disabled")
+
 
 class OpenCodeLifecycleTestCase(unittest.TestCase):
     """Tests OpenCodeAdapter end-to-end against a stdlib ThreadingHTTPServer mock of `opencode serve`."""
