@@ -74,7 +74,7 @@ ROLE_CONTEXT_IMPORT = f"@{ROLE_CONTEXT_FILENAME}"
 HARNESS_TOOLS = {
     "antigravity": {
         "shell": "run_command", "read": "read_file", "write": "write_file", "edit": "edit_file",
-        "grep": "grep_search", "find": "find_by_name", "doorbell": "post_message",
+        "grep": "grep_search", "find": "find_by_name", "doorbell": "run_command",
     },
     "claude-code": {
         "shell": "Bash", "read": "Read", "write": "Write", "edit": "Edit",
@@ -476,53 +476,98 @@ class AntigravityAdapter(HarnessAdapter):
     tools = HARNESS_TOOLS["antigravity"]
     model_for_tier = ANTIGRAVITY_MODEL_FOR_TIER
     cron_tool = "schedule"
+    launches_from_cli = True
 
     def spawn(self, core: "UltronCore", team: Mapping[str, Any], specs: List[Dict[str, Any]]) -> Dict[str, Any]:
+        if team["workspace_mode"] == "branch":
+            raise ValueError(
+                f"Team '{team['slug']}' uses workspace_mode 'branch', which Antigravity CLI spawning (`agentapi new-conversation`) does not support."
+            )
+        env = {**os.environ, **self.live_daemon_env()}
+        bin_path = self.agentapi_bin()
         for sp in specs:
             Path(sp["role_context_path"]).write_text(sp["role_context"], encoding="utf-8")
+
+        addresses: Dict[str, str] = {}
+        for sp in specs:
+            cmd = [bin_path, "new-conversation", f"--title={sp['session_name']}"]
+            if sp["antigravity_model"]:
+                cmd.append(f"--model={sp['antigravity_model']}")
+            cmd.append(sp["initial_prompt"])
+            res = subprocess.run(
+                cmd, capture_output=True, text=True, timeout=60, env=env, stdin=subprocess.DEVNULL,
+            )
+            if res.returncode != 0:
+                raise RuntimeError(
+                    f"agentapi new-conversation failed for '{sp['agent_id']}' (exit {res.returncode}): "
+                    f"{(res.stderr or res.stdout).strip()}"
+                )
+            try:
+                payload = json.loads(res.stdout)
+                cid = str(payload["response"]["newConversation"]["conversationId"]).strip()
+            except Exception as exc:
+                raise RuntimeError(
+                    f"agentapi new-conversation returned unexpected output for '{sp['agent_id']}': {res.stdout.strip()}"
+                ) from exc
+            if not cid:
+                raise RuntimeError(f"agentapi new-conversation returned empty conversationId for '{sp['agent_id']}'.")
+            addresses[sp["role"]] = cid
+
+        core.activate_team(team["slug"], addresses, session_ids=addresses, harness=self.name)
         return {
             "harness": self.name,
             "team_slug": team["slug"],
-            "status": "awaiting_prime",
-            "specs": specs,
-            "next_steps": [
-                f"Optional (first team): swarm(action=\"title\", title=\"ULTRON: {team['slug']}\").",
-                "For each spec: swarm(**spec['swarm_add']) (verify models with swarm(action='models', all=true) if needed).",
-                f"Bind the returned conversation_id UUIDs: activate-team {team['slug']} --uuids '{{\"<role>\": \"<uuid>\", ...}}'",
-                "Arm a recurring Safety Cron (`schedule`, e.g. '*/10 * * * *') while the team works, and commit & push ultron/hive/ and ultron/core/threads/ to origin.",
+            "status": "active",
+            "sessions": [
+                {
+                    "agent_id": sp["agent_id"],
+                    "session_name": sp["session_name"],
+                    "session_id": addresses[sp["role"]],
+                    "model": sp["antigravity_model"] or "inherit",
+                }
+                for sp in specs
             ],
+            "next_steps": [],
         }
 
     def stop(
         self, core: "UltronCore", plan: Dict[str, Any], sessions: Mapping[str, Any], cascade: bool
     ) -> Dict[str, Any]:
-        cascade_flag = " --cascade" if cascade else ""
-        swarm_names = [swarm_name_for(a["agent_id"]) for a in plan["agents_to_kill"]]
-        kill_calls = ", ".join(f'swarm(action="kill", name="{n}")' for n in swarm_names)
+        # agentapi has no kill/delete RPC; top-level conversations park idle at zero token cost.
+        core.disable_team(plan["team_slug"], cascade=cascade)
         return {
             **plan,
             "harness": self.name,
-            "status": "awaiting_prime",
-            "swarm_names_to_kill": swarm_names,
+            "status": "disabled",
             "stop_failures": {},
             "missing_session_ids": [],
-            "next_steps": [
-                f"Kill each swarm worker: {kill_calls}" if kill_calls else "No live swarm workers to kill.",
-                f"disable-team {plan['team_slug']}{cascade_flag}",
-                "Commit & push ultron/hive/ and ultron/core/threads/ to origin (and cancel the Safety Cron if no active teams remain).",
-            ],
+            "next_steps": [],
         }
 
     def probe(self, agents: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
-        swarm_names = sorted(swarm_name_for(aid) for aid in agents)
-        return {
-            "harness": self.name,
-            "agents": {aid: {"state": "unknown", "detail": "probe from Antigravity"} for aid in agents},
-            "next_steps": [
-                f"swarm(action=\"status\") and verify these workers are waiting/working (not stopped/killed): {swarm_names}",
-                "Checkpoint any new board posts or hive updates: git add ultron/core/threads ultron/hive && git commit && git push.",
-            ],
-        }
+        env = {**os.environ, **self.live_daemon_env()}
+        bin_path = self.agentapi_bin()
+        results: Dict[str, Dict[str, str]] = {}
+        for aid, entry in agents.items():
+            cid = str(entry.get("conversation_id") or entry.get("session_id") or "").strip()
+            if not cid:
+                results[aid] = {"state": "unknown", "detail": "no conversation id recorded"}
+                continue
+            res = subprocess.run(
+                [bin_path, "get-conversation-metadata", cid],
+                capture_output=True, text=True, timeout=30, env=env, stdin=subprocess.DEVNULL,
+            )
+            if res.returncode == 0:
+                try:
+                    data = json.loads(res.stdout)
+                    if data.get("response", {}).get("conversationMetadata"):
+                        results[aid] = {"state": "alive", "detail": "conversation active"}
+                        continue
+                except Exception:
+                    pass
+            detail = (res.stderr or res.stdout).strip() or f"exit {res.returncode}"
+            results[aid] = {"state": "gone", "detail": f"conversation {cid} not reachable ({detail[:120]})"}
+        return {"harness": self.name, "agents": results, "next_steps": []}
 
     @staticmethod
     def agentapi_bin() -> str:
@@ -568,19 +613,10 @@ class AntigravityAdapter(HarnessAdapter):
         return ctx["role"]["role_path"], ctx["role_workspace_rel"], str(core.repo_root)
 
     def doorbell_address(self, ctx: Mapping[str, Any]) -> str:
-        return (
-            f"`@{swarm_name_for(ctx['agent_id'])}` (swarm board) / "
-            "conversation UUID bound by `activate-team` (cross-harness)"
-        )
-
-    def doorbell_resolve_cmd(self, core: "UltronCore") -> str:
-        return f"{self.core_cmd(core)} whois <target_agent_id> --swarm-name"
+        return "your Antigravity conversation UUID, bound by `spawn-team`"
 
     def doorbell_call(self) -> str:
-        return (
-            'call `post_message(text="@<swarm_name> Doorbell: Posted on Thread <thread_id> (\'Title\')...")` '
-            '(use `@coordinator` for `ultron-prime`)'
-        )
+        return 'run `python3 ultron/core/core.py doorbell <target_agent_id> "Doorbell: Posted on Thread <thread_id> (\'Title\')..." --from <your_agent_id>` via `run_command`'
 
     def charters_block(self, ctx: Mapping[str, Any]) -> str:
         return (
@@ -606,54 +642,49 @@ class AntigravityAdapter(HarnessAdapter):
     def build_spec(self, core: "UltronCore", ctx: Mapping[str, Any]) -> Dict[str, Any]:
         r, team, aid = ctx["role"], ctx["team"], ctx["agent_id"]
         clean_team, r_slug = ctx["team_slug"], r["role"]
-        role_dir = ctx["role_dir"]
+        role_dir = ctx["role_dir"].resolve()
         repo_abs = ctx["target_repo_abs"]
-        s_name = swarm_name_for(aid)
+        session_name = session_name_for(aid)
         role_context = self.render_role_context(core, ctx)
-        role_context_path = str(role_dir.resolve() / ROLE_CONTEXT_FILENAME)
+        role_context_path = str(role_dir / ROLE_CONTEXT_FILENAME)
 
-        brief_lines = [
-            f"ULTRON role assignment: `{aid}` ({r['title']}, team `{clean_team}`, swarm `@{s_name}`).",
+        prompt_lines = [
+            f"ULTRON role assignment: `{aid}` ({r['title']}, team `{clean_team}`).",
             f"1. IMMEDIATELY call `read_file` on `{role_context_path}` to load your full role charter, inherited charters, project decisions, and routing rules before doing anything else.",
             f"2. Run your startup hydration commands (`python3 ultron/core/core.py list --as {aid} --visibility personal`, `--visibility team`, `--visibility global`, and `directory {aid}`).",
-            "3. Hard governance rule: Only ULTRON PRIME spawns or stops agents — NEVER call `swarm(action='add')` or `swarm(action='kill')`.",
+            "3. Hard governance rule: Only ULTRON PRIME spawns or stops agents — NEVER spawn subagents or swarm workers.",
         ]
         if repo_abs:
-            brief_lines.append(
+            prompt_lines.append(
                 f"4. Target project repository: `{repo_abs}` (shell commands start in ULTRON HQ `{core.repo_root}`)."
             )
             step_num = 5
         else:
             step_num = 4
         if ctx["mission_brief"]:
-            brief_lines.append(f"{step_num}. Initial directive: {ctx['mission_brief']}")
+            prompt_lines.append(f"{step_num}. Initial directive: {ctx['mission_brief']}")
         else:
-            brief_lines.append(
-                f"{step_num}. Post a brief readiness reply to `@coordinator` via `post_message`, then end your turn and await doorbelled tasks."
+            prompt_lines.append(
+                f"{step_num}. Confirm readiness and end your turn without polling; await doorbelled tasks on the board."
             )
-        short_brief = "\n".join(brief_lines)
+        initial_prompt = "\n".join(prompt_lines)
 
-        resolved_model = resolve_antigravity_model(r["model"])
-        swarm_add: Dict[str, Any] = {
-            "action": "add",
-            "name": s_name,
-            "workspace": team["workspace_mode"],
-            "brief": short_brief,
-        }
-        if resolved_model is not None:
-            swarm_add["model"] = resolved_model
-
+        resolved_model = resolve_antigravity_model(r["model"]) or ""
         return {
             "agent_id": aid,
             "team_slug": clean_team,
             "role": r_slug,
-            "swarm_name": s_name,
             "read_only_mode": ctx["read_only"],
             "target_repo": ctx["target_repo"],
             "target_repo_abs": repo_abs,
+            "role_dir": str(role_dir),
             "role_context_path": role_context_path,
+            "session_name": session_name,
+            "model": r["model"],
+            "antigravity_model": resolved_model,
+            "workspace_mode": team["workspace_mode"],
             "role_context": role_context,
-            "swarm_add": swarm_add,
+            "initial_prompt": initial_prompt,
         }
 
 
@@ -6042,18 +6073,18 @@ def main(argv: Optional[List[str]] = None) -> int:
                 for s in specs:
                     print("=" * 80)
                     print(
-                        f"SPAWN SPEC FOR: {s['agent_id']} (swarm=@{s['swarm_name']})"
+                        f"SPAWN SPEC FOR: {s['agent_id']} (agentapi title={s['session_name']})"
                     )
                     print(
-                        f"  Model={s['swarm_add'].get('model', 'inherit')} | "
-                        f"Workspace={s['swarm_add']['workspace']} | "
+                        f"  Model={s['antigravity_model'] or 'inherit'} | "
+                        f"Workspace={s['workspace_mode']} | "
                         f"ContextFile={s['role_context_path']}"
                     )
                     print("-" * 80)
                     print(s["role_context"])
                     print("-" * 80)
-                    print("[SWARM BRIEF]")
-                    print(s["swarm_add"]["brief"])
+                    print("[INITIAL PROMPT]")
+                    print(s["initial_prompt"])
 
         elif cmd == "spawn-team":
             res = core.spawn_team(team_slug=args.team, mission_brief=args.brief, harness=args.harness)

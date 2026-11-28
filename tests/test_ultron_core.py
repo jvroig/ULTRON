@@ -190,18 +190,16 @@ class UltronCoreTestCase(unittest.TestCase):
         lead_spec, auditor_spec = specs[0], specs[1]
 
         self.assertEqual(lead_spec["agent_id"], "core-eng/lead")
-        self.assertEqual(lead_spec["swarm_name"], "core-eng-lead")
-        self.assertEqual(lead_spec["swarm_add"]["action"], "add")
-        self.assertEqual(lead_spec["swarm_add"]["name"], "core-eng-lead")
-        self.assertNotIn("model", lead_spec["swarm_add"])
+        self.assertEqual(lead_spec["session_name"], "ultron--core-eng--lead")
+        self.assertEqual(lead_spec["antigravity_model"], "")
         self.assertIn('{"strict": true, "retries": 3}', lead_spec["role_context"])
         self.assertIn("--visibility personal", lead_spec["role_context"])
 
         self.assertEqual(auditor_spec["agent_id"], "core-eng/auditor")
         self.assertTrue(auditor_spec["read_only_mode"])
-        self.assertEqual(auditor_spec["swarm_add"]["name"], "core-eng-auditor")
+        self.assertEqual(auditor_spec["session_name"], "ultron--core-eng--auditor")
         self.assertIn("[READ-ONLY ROLE MODE]", auditor_spec["role_context"])
-        self.assertEqual(auditor_spec["swarm_add"]["model"], "gemini-4-hydrogen-medium")
+        self.assertEqual(auditor_spec["antigravity_model"], "gemini-4-hydrogen-medium")
 
     def test_lifecycle_guards_whois_and_clean_git_working_tree(self) -> None:
         self.core.create_team(slug="parent-t", name="Parent", mission="Parent team")
@@ -830,7 +828,7 @@ class UltronCoreTestCase(unittest.TestCase):
                 prompt = agy_specs[r_slug]["role_context"]
                 self.assertNotIn("{{", prompt, msg=f"Unrendered placeholder in {bp_slug}/{r_slug}")
                 self.assertIn(f"{team_slug}/{r_slug}", prompt)
-                self.assertNotIn("model", agy_specs[r_slug]["swarm_add"])
+                self.assertEqual(agy_specs[r_slug]["antigravity_model"], "")
                 self.assertEqual(cc_specs[r_slug]["claude_model"], "sonnet")
 
     def test_ui_studio_blueprint_renders_cleanly_and_enforces_read_only_critic(self) -> None:
@@ -874,7 +872,7 @@ class UltronCoreTestCase(unittest.TestCase):
             prompt = agy_specs[r_slug]["role_context"]
             self.assertNotIn("{{", prompt, msg=f"Unrendered placeholder in ui-studio/{r_slug}")
             self.assertIn(f"ui-pod/{r_slug}", prompt)
-            self.assertNotIn("model", agy_specs[r_slug]["swarm_add"])
+            self.assertEqual(agy_specs[r_slug]["antigravity_model"], "")
             self.assertEqual(cc_specs[r_slug]["claude_model"], "sonnet")
 
     def test_projects_catalog_hierarchy_relationships_and_cli(self) -> None:
@@ -1713,6 +1711,35 @@ elif args[0] == "agents":
 """
 
 
+FAKE_AGENTAPI = """#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+log_path = os.environ.get("FAKE_AGENTAPI_LOG")
+if log_path:
+    with open(log_path, "a") as log:
+        log.write(json.dumps({"args": args}) + "\\n")
+cmd = args[0] if args else ""
+if cmd == "new-conversation":
+    if os.environ.get("FAKE_AGENTAPI_FAIL_NEW"):
+        print("daemon error", file=sys.stderr)
+        sys.exit(1)
+    n = 1
+    if log_path and os.path.exists(log_path):
+        n = sum(1 for l in open(log_path) if json.loads(l)["args"][:1] == ["new-conversation"])
+    cid = f"agy-uuid-{n:04d}"
+    print(json.dumps({"response": {"newConversation": {"conversationId": cid, "prompt": args[-1]}}}))
+elif cmd == "get-conversation-metadata":
+    cid = args[1] if len(args) > 1 else ""
+    dead = set(os.environ.get("FAKE_AGENTAPI_DEAD", "").split())
+    if cid in dead:
+        print("not found", file=sys.stderr)
+        sys.exit(1)
+    print(json.dumps({"response": {"conversationMetadata": {"metadata": {"rootConversationId": cid}}}}))
+elif cmd == "send-message":
+    print(json.dumps({"response": {"sendMessage": {"recipientId": args[1], "content": args[2]}}}))
+"""
+
+
 class ClaudeCodeLifecycleTestCase(unittest.TestCase):
     tearDown = UltronCoreTestCase.tearDown
     run_cli = UltronCoreTestCase.run_cli
@@ -1723,8 +1750,19 @@ class ClaudeCodeLifecycleTestCase(unittest.TestCase):
         self.fake_bin.write_text(FAKE_CLAUDE, encoding="utf-8")
         self.fake_bin.chmod(0o755)
         self.call_log = self.root / "claude_calls.jsonl"
-        env = {"ULTRON_CLAUDE_BIN": str(self.fake_bin), "FAKE_CLAUDE_LOG": str(self.call_log),
-               "ULTRON_HARNESS": "claude-code"}
+        self.fake_agentapi = self.root / "fake_agentapi"
+        self.fake_agentapi.write_text(FAKE_AGENTAPI, encoding="utf-8")
+        self.fake_agentapi.chmod(0o755)
+        self.agentapi_log = self.root / "agentapi_calls.jsonl"
+        env = {
+            "ULTRON_CLAUDE_BIN": str(self.fake_bin),
+            "FAKE_CLAUDE_LOG": str(self.call_log),
+            "ULTRON_AGENTAPI_BIN": str(self.fake_agentapi),
+            "FAKE_AGENTAPI_LOG": str(self.agentapi_log),
+            "ANTIGRAVITY_LS_ADDRESS": "localhost:12345",
+            "ANTIGRAVITY_CSRF_TOKEN": "test-csrf",
+            "ULTRON_HARNESS": "claude-code",
+        }
         patcher = mock.patch.dict(os.environ, env)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -1867,24 +1905,26 @@ class ClaudeCodeLifecycleTestCase(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unknown harness"):
             resolve_harness("cursor")
 
-    def test_antigravity_spawn_returns_a_plan_for_prime_and_launches_nothing(self) -> None:
+    def test_antigravity_spawn_launches_via_agentapi_and_activates_team(self) -> None:
         res = self.core.spawn_team("api", harness="antigravity")
-        self.assertEqual(res["status"], "awaiting_prime")
-        self.assertEqual({sp["agent_id"] for sp in res["specs"]}, {"api/lead", "api/coder"})
-        self.assertTrue(any("activate-team api" in step for step in res["next_steps"]))
-        self.assertTrue(any("Safety Cron" in step and "ultron/core/threads/" in step for step in res["next_steps"]))
-        self.assertEqual(self.calls(), [])
-        self.assertEqual(self.core.get_team("api")["status"], "disabled")
-
-    def test_antigravity_stop_returns_a_kill_plan_and_leaves_the_team_active(self) -> None:
-        self.core.activate_team("api", {"lead": "uuid-lead", "coder": "uuid-coder"})
-        res = self.core.stop_team("api", harness="antigravity")
-        self.assertEqual(res["status"], "awaiting_prime")
-        self.assertEqual(res["swarm_names_to_kill"], ["api-coder", "api-lead"])
-        self.assertIn('swarm(action="kill", name="api-coder")', res["next_steps"][0])
-        self.assertTrue(any("ultron/core/threads/" in step for step in res["next_steps"]))
+        self.assertEqual(res["status"], "active")
+        self.assertEqual(res["harness"], "antigravity")
+        self.assertEqual({s["agent_id"] for s in res["sessions"]}, {"api/lead", "api/coder"})
+        self.assertEqual(res["next_steps"], [])
         self.assertEqual(self.calls(), [])
         self.assertEqual(self.core.get_team("api")["status"], "active")
+        agy_calls = [json.loads(l)["args"] for l in self.agentapi_log.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(len(agy_calls), 2)
+        self.assertEqual(agy_calls[0][:3], ["new-conversation", "--title=ultron--api--lead", "--model=gemini-4-argon-medium"])
+        self.assertEqual(agy_calls[1][:3], ["new-conversation", "--title=ultron--api--coder", "--model=gemini-4-hydrogen-medium"])
+
+    def test_antigravity_stop_disables_team_directly(self) -> None:
+        self.core.activate_team("api", {"lead": "uuid-lead", "coder": "uuid-coder"}, harness="antigravity")
+        res = self.core.stop_team("api", harness="antigravity")
+        self.assertEqual(res["status"], "disabled")
+        self.assertEqual(res["next_steps"], [])
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.core.get_team("api")["status"], "disabled")
 
     def test_antigravity_prime_launches_a_claude_code_team_without_leaking_its_env(self) -> None:
         self.core.register_prime("prime-uuid", harness="antigravity")
@@ -1920,17 +1960,20 @@ class ClaudeCodeLifecycleTestCase(unittest.TestCase):
         res = self.run_cli("stop-team", "api", env_extra={"ULTRON_AGENT_ID": "ultron-prime"})
         self.assertEqual(res.returncode, 0, res.stderr)
 
-    def test_claude_code_prime_cannot_spawn_an_antigravity_team(self) -> None:
+    def test_claude_code_prime_can_spawn_an_antigravity_team(self) -> None:
         self.core.register_prime("prime-session", harness="claude-code")
         self.core.set_team_harness("api", "antigravity")
-        with self.assertRaisesRegex(ValueError, "cannot launch 'antigravity'"):
-            self.core.spawn_team("api")
+        res = self.core.spawn_team("api")
+        self.assertEqual(res["harness"], "antigravity")
+        self.assertEqual(res["status"], "active")
+        self.assertEqual(self.calls(), [])
 
     def test_team_harness_beats_the_environment(self) -> None:
         self.core.register_prime("prime-uuid", harness="antigravity")
         self.core.set_team_harness("api", "antigravity")
         res = self.core.spawn_team("api")
-        self.assertEqual(res["status"], "awaiting_prime")
+        self.assertEqual(res["harness"], "antigravity")
+        self.assertEqual(res["status"], "active")
         self.assertEqual(self.calls(), [])
 
     def test_create_team_records_harness_and_rejects_unknown(self) -> None:
@@ -1964,7 +2007,7 @@ class ClaudeCodeLifecycleTestCase(unittest.TestCase):
         self.core.activate_team("web", {"lead": "u3"}, harness="antigravity")
         res = self.core.probe_liveness()
         self.assertEqual(res["agents"]["api/lead"]["state"], "alive")
-        self.assertEqual(res["agents"]["web/lead"]["state"], "unknown")
+        self.assertEqual(res["agents"]["web/lead"]["state"], "alive")
         self.assertEqual(res["harnesses"], ["antigravity", "claude-code"])
 
     def test_doorbell_to_claude_code_sends_the_exact_text_via_a_headless_sender(self) -> None:
@@ -2023,7 +2066,7 @@ class ClaudeCodeLifecycleTestCase(unittest.TestCase):
     def test_render_spawn_cli_prints_each_harness_without_crashing(self) -> None:
         for harness, marker in (
             ("claude-code", "ultron--api--coder"),
-            ("antigravity", "swarm=@api-coder"),
+            ("antigravity", "agentapi title=ultron--api--coder"),
             ("opencode", "opencode title=ultron--api--coder"),
         ):
             with self.subTest(harness=harness):
@@ -2036,14 +2079,14 @@ class ClaudeCodeLifecycleTestCase(unittest.TestCase):
         os.environ["ANTIGRAVITY_CONVERSATION_ID"] = "conv-1"
         res = self.run_cli("render-spawn", "api")
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertIn("swarm=@api-coder", res.stdout)
+        self.assertIn("agentapi title=ultron--api--coder", res.stdout)
 
     def test_without_env_markers_the_harness_follows_prime(self) -> None:
         self.core.register_prime("prime-uuid", harness="antigravity")
         del os.environ["ULTRON_HARNESS"]
         res = self.run_cli("stop-team", "api")
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertIn("on antigravity", res.stdout)
+        self.assertIn("Disabled team(s) ['api']", res.stdout)
 
     def test_activate_team_records_the_harness(self) -> None:
         self.core.register_prime("prime-uuid", harness="antigravity")
@@ -2088,14 +2131,15 @@ class ClaudeCodeLifecycleTestCase(unittest.TestCase):
         self.assertNotEqual(res.returncode, 0)
         self.assertIn("claude agents --json", res.stderr)
 
-    def test_antigravity_liveness_returns_a_plan_with_the_conversation_ids(self) -> None:
+    def test_antigravity_liveness_probes_via_agentapi_metadata(self) -> None:
         self.core.register_prime("prime-uuid", harness="antigravity")
         self.core.activate_team("api", {"lead": "u1", "coder": "u2"}, harness="antigravity")
         res = self.core.probe_liveness(harness="antigravity")
-        self.assertEqual({r["state"] for r in res["agents"].values()}, {"unknown"})
-        self.assertIn("swarm(action=\"status\")", res["next_steps"][0])
-        self.assertIn("['api-coder', 'api-lead']", res["next_steps"][0])
-        self.assertTrue(any("git add ultron/core/threads ultron/hive" in step for step in res["next_steps"]))
+        self.assertEqual({a: r["state"] for a, r in res["agents"].items()}, {"api/lead": "alive", "api/coder": "alive"})
+        with mock.patch.dict(os.environ, {"FAKE_AGENTAPI_DEAD": "u2"}):
+            res2 = self.core.probe_liveness(harness="antigravity")
+            self.assertEqual(res2["agents"]["api/lead"]["state"], "alive")
+            self.assertEqual(res2["agents"]["api/coder"]["state"], "gone")
 
     def test_spawn_refuses_an_already_active_team(self) -> None:
         self.core.spawn_team("api")
@@ -2500,32 +2544,45 @@ class AntigravitySwarmTestCase(unittest.TestCase):
             resolve_opencode_model("gemini-4-argon-high")
 
     def test_antigravity_spawn_writes_role_context_and_keeps_brief_short(self) -> None:
-        self.core.register_prime("prime-uuid", harness="antigravity")
-        self.core.create_team(slug="solver", name="Solver", mission="Solve puzzles", default_model="gemini-4-neon-high")
-        self.core.add_role("solver", "arch", "Architect", "Design search", model="gemini-4-argon-high")
-        self.core.add_role("solver", "qa", "QA", "Verify", model="medium", write_tools=False)
+        fake_agentapi = self.root / "fake_agentapi"
+        fake_agentapi.write_text(FAKE_AGENTAPI, encoding="utf-8")
+        fake_agentapi.chmod(0o755)
+        call_log = self.root / "agentapi_calls.jsonl"
+        with mock.patch.dict(os.environ, {
+            "ULTRON_AGENTAPI_BIN": str(fake_agentapi),
+            "FAKE_AGENTAPI_LOG": str(call_log),
+            "ANTIGRAVITY_LS_ADDRESS": "localhost:12345",
+            "ANTIGRAVITY_CSRF_TOKEN": "test-csrf",
+        }):
+            self.core.register_prime("prime-uuid", harness="antigravity")
+            self.core.create_team(slug="solver", name="Solver", mission="Solve puzzles", default_model="gemini-4-neon-high")
+            self.core.add_role("solver", "arch", "Architect", "Design search", model="gemini-4-argon-high")
+            self.core.add_role("solver", "qa", "QA", "Verify", model="medium", write_tools=False)
 
-        plan = self.core.spawn_team("solver", harness="antigravity")
-        self.assertEqual(plan["status"], "awaiting_prime")
-        specs = {s["role"]: s for s in plan["specs"]}
+            spawned = self.core.spawn_team("solver", harness="antigravity")
+            self.assertEqual(spawned["status"], "active")
+            specs = {s["role"]: s for s in self.core.render_spawn("solver", harness="antigravity")}
 
-        # Model resolution
-        self.assertEqual(specs["lead"]["swarm_add"]["model"], "gemini-4-neon-high")
-        self.assertEqual(specs["arch"]["swarm_add"]["model"], "gemini-4-argon-high")
-        self.assertNotIn("model", specs["qa"]["swarm_add"])
+            # Model resolution: explicit passed verbatim, medium/inherit omits --model
+            self.assertEqual(specs["lead"]["antigravity_model"], "gemini-4-neon-high")
+            self.assertEqual(specs["arch"]["antigravity_model"], "gemini-4-argon-high")
+            self.assertEqual(specs["qa"]["antigravity_model"], "")
+            calls = [json.loads(l)["args"] for l in call_log.read_text(encoding="utf-8").splitlines()]
+            self.assertIn("--model=gemini-4-neon-high", calls[0])
+            self.assertIn("--model=gemini-4-argon-high", calls[1])
+            self.assertFalse(any(a.startswith("--model=") for a in calls[2]))
 
-        # role_context.generated.md written on disk; public brief stays concise and points to it
-        for r_slug, sp in specs.items():
-            ctx_path = Path(sp["role_context_path"])
-            self.assertTrue(ctx_path.is_file(), f"Missing {ctx_path}")
-            self.assertEqual(ctx_path.read_text(encoding="utf-8"), sp["role_context"])
-            brief = sp["swarm_add"]["brief"]
-            self.assertIn(str(ctx_path), brief)
-            self.assertIn("NEVER call `swarm(action='add')`", brief)
-            self.assertNotIn("## Inherited Team & Ancestor Charters", brief)
-            self.assertLess(len(brief), len(sp["role_context"]))
+            # role_context.generated.md written on disk; initial prompt stays concise and points to it
+            for r_slug, sp in specs.items():
+                ctx_path = Path(sp["role_context_path"])
+                self.assertTrue(ctx_path.is_file(), f"Missing {ctx_path}")
+                self.assertEqual(ctx_path.read_text(encoding="utf-8"), sp["role_context"])
+                prompt = sp["initial_prompt"]
+                self.assertIn(str(ctx_path), prompt)
+                self.assertNotIn("## Inherited Team & Ancestor Charters", prompt)
+                self.assertLess(len(prompt), len(sp["role_context"]))
 
-        self.assertIn("[READ-ONLY ROLE MODE]", specs["qa"]["role_context"])
+            self.assertIn("[READ-ONLY ROLE MODE]", specs["qa"]["role_context"])
 
     def test_set_model_cli_team_role_and_prime_only_guard(self) -> None:
         self.core.create_team(slug="xcom", name="XCOM", mission="Tactics", default_model="medium")
