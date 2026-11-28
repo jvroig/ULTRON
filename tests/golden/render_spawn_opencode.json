@@ -10,6 +10,11 @@
         "permission": "*"
       },
       {
+        "action": "allow",
+        "pattern": "*",
+        "permission": "external_directory"
+      },
+      {
         "action": "deny",
         "pattern": "*",
         "permission": "task"
@@ -86,6 +91,11 @@
         "permission": "*"
       },
       {
+        "action": "allow",
+        "pattern": "*",
+        "permission": "external_directory"
+      },
+      {
         "action": "deny",
         "pattern": "*",
         "permission": "task"
@@ -160,6 +170,11 @@
         "action": "allow",
         "pattern": "*",
         "permission": "*"
+      },
+      {
+        "action": "allow",
+        "pattern": "*",
+        "permission": "external_directory"
       },
       {
         "action": "deny",
@@ -256,6 +271,11 @@
         "permission": "*"
       },
       {
+        "action": "allow",
+        "pattern": "*",
+        "permission": "external_directory"
+      },
+      {
         "action": "deny",
         "pattern": "*",
         "permission": "task"
@@ -330,6 +350,11 @@
         "action": "allow",
         "pattern": "*",
         "permission": "*"
+      },
+      {
+        "action": "allow",
+        "pattern": "*",
+        "permission": "external_directory"
       },
       {
         "action": "deny",

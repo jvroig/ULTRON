@@ -988,6 +988,7 @@ class OpenCodeAdapter(HarnessAdapter):
     def _permission_ruleset(read_only: bool) -> List[Dict[str, str]]:
         rules: List[Dict[str, str]] = [
             {"permission": "*", "pattern": "*", "action": "allow"},
+            {"permission": "external_directory", "pattern": "*", "action": "allow"},
             {"permission": "task", "pattern": "*", "action": "deny"},
             {"permission": "question", "pattern": "*", "action": "deny"},
         ]

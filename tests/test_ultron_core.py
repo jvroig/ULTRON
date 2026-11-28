@@ -2780,8 +2780,9 @@ class OpenCodeLifecycleTestCase(unittest.TestCase):
         self.assertNotIn("model", by_title["ultron--local-dev--coder"][3])
         self.assertEqual(by_title["ultron--local-dev--qa"][3]["model"], {"providerID": "vllm", "id": "deepseek-r1:32b"})
 
-        # Hard permission rulesets: task & question denied for all; edit/write/apply_patch denied for read-only qa
+        # Hard permission rulesets: external_directory allowed; task & question denied; edit/write/apply_patch denied for read-only qa
         qa_perms = {(p["permission"], p["action"]) for p in by_title["ultron--local-dev--qa"][3]["permission"]}
+        self.assertIn(("external_directory", "allow"), qa_perms)
         self.assertIn(("task", "deny"), qa_perms)
         self.assertIn(("question", "deny"), qa_perms)
         self.assertIn(("edit", "deny"), qa_perms)

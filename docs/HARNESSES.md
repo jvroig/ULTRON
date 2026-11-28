@@ -55,12 +55,15 @@ Sessions are named `ultron--<team>--<role>`; that name is the role's doorbell ad
 - **Connect-only headless server (`opencode serve`):** ULTRON connects to an already-running OpenCode
   HTTP server at `ULTRON_OPENCODE_URL` (default `http://127.0.0.1:4096`) and fails loud if
   unreachable. Start it natively (`opencode serve --port 4096`) or via Docker with **identical
-  host/container mount paths** so role directories and `--target-repo` paths match 1:1:
+  host/container mount paths** so role directories and `--target-repo` paths match 1:1. Note that
+  the stock `ghcr.io/anomalyco/opencode:latest` image is Alpine Linux without `python3` or `git` —
+  install both so roles can run `core.py` and git commands via `bash`:
   ```bash
   docker run -d --name ultron-opencode --network host \
     -v /home/$USER/Dev:/home/$USER/Dev \
     -v ~/.config/opencode:/root/.config/opencode \
-    ghcr.io/anomalyco/opencode:latest serve --hostname 127.0.0.1 --port 4096
+    --entrypoint sh ghcr.io/anomalyco/opencode:latest \
+    -c "apk add --no-cache python3 git >/dev/null && exec opencode serve --hostname 127.0.0.1 --port 4096"
   ```
 - **Optional Basic Auth:** If the server sets `OPENCODE_SERVER_PASSWORD`, export the same
   `OPENCODE_SERVER_PASSWORD` (and optional `OPENCODE_SERVER_USERNAME`, default `opencode`) in ULTRON's
