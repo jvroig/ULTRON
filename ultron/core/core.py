@@ -425,8 +425,27 @@ class HarnessAdapter:
     def doorbell_call(self) -> str:
         raise NotImplementedError
 
+    def doorbell_call_for(self, core: "UltronCore", ctx: Mapping[str, Any]) -> str:
+        return self.doorbell_call()
+
     def doorbell_resolve_cmd(self, core: "UltronCore") -> str:
         return f"{self.core_cmd(core)} whois <target_agent_id> --id-only"
+
+    def preflight_spawn(self, team: Mapping[str, Any], specs: List[Dict[str, Any]]) -> None:
+        pass
+
+    def launch_roles(
+        self, core: "UltronCore", team: Mapping[str, Any], specs: List[Dict[str, Any]]
+    ) -> Tuple[Dict[str, str], Dict[str, str], List[Dict[str, Any]]]:
+        raise NotImplementedError
+
+    def rollback_roles(self, session_ids: Mapping[str, str]) -> Dict[str, str]:
+        return {}
+
+    def stop_roles(
+        self, agents_to_kill: List[Mapping[str, Any]], sessions: Mapping[str, Any]
+    ) -> Tuple[Dict[str, str], List[str]]:
+        return {}, []
 
     def charters_block(self, ctx: Mapping[str, Any]) -> str:
         raise NotImplementedError
@@ -452,7 +471,7 @@ class HarnessAdapter:
                 "CORE_CMD": self.core_cmd(core),
                 "ROUTING_SUMMARY": self.routing_summary(core, ctx),
                 "DOORBELL_RESOLVE_CMD": self.doorbell_resolve_cmd(core),
-                "DOORBELL_CALL": self.doorbell_call(),
+                "DOORBELL_CALL": self.doorbell_call_for(core, ctx),
                 "TOOL_DOORBELL": self.tools["doorbell"],
                 "CRON_TOOL": self.cron_tool,
                 "PROJECT_DECISIONS_BLOCK": ctx.get("project_decisions_block", ""),
@@ -478,11 +497,16 @@ class AntigravityAdapter(HarnessAdapter):
     cron_tool = "schedule"
     launches_from_cli = True
 
-    def spawn(self, core: "UltronCore", team: Mapping[str, Any], specs: List[Dict[str, Any]]) -> Dict[str, Any]:
+    def preflight_spawn(self, team: Mapping[str, Any], specs: List[Dict[str, Any]]) -> None:
         if team["workspace_mode"] == "branch":
             raise ValueError(
                 f"Team '{team['slug']}' uses workspace_mode 'branch', which Antigravity CLI spawning (`agentapi new-conversation`) does not support."
             )
+        self.live_daemon_env()
+
+    def launch_roles(
+        self, core: "UltronCore", team: Mapping[str, Any], specs: List[Dict[str, Any]]
+    ) -> Tuple[Dict[str, str], Dict[str, str], List[Dict[str, Any]]]:
         env = {**os.environ, **self.live_daemon_env()}
         bin_path = self.agentapi_bin()
         for sp in specs:
@@ -513,20 +537,27 @@ class AntigravityAdapter(HarnessAdapter):
                 raise RuntimeError(f"agentapi new-conversation returned empty conversationId for '{sp['agent_id']}'.")
             addresses[sp["role"]] = cid
 
-        core.activate_team(team["slug"], addresses, session_ids=addresses, harness=self.name)
+        summaries = [
+            {
+                "agent_id": sp["agent_id"],
+                "harness": self.name,
+                "session_name": sp["session_name"],
+                "session_id": addresses[sp["role"]],
+                "model": sp["antigravity_model"] or "inherit",
+            }
+            for sp in specs
+        ]
+        return addresses, dict(addresses), summaries
+
+    def spawn(self, core: "UltronCore", team: Mapping[str, Any], specs: List[Dict[str, Any]]) -> Dict[str, Any]:
+        self.preflight_spawn(team, specs)
+        addresses, session_ids, summaries = self.launch_roles(core, team, specs)
+        core.activate_team(team["slug"], addresses, session_ids=session_ids, harness=self.name)
         return {
             "harness": self.name,
             "team_slug": team["slug"],
             "status": "active",
-            "sessions": [
-                {
-                    "agent_id": sp["agent_id"],
-                    "session_name": sp["session_name"],
-                    "session_id": addresses[sp["role"]],
-                    "model": sp["antigravity_model"] or "inherit",
-                }
-                for sp in specs
-            ],
+            "sessions": summaries,
             "next_steps": [],
         }
 
@@ -802,7 +833,7 @@ class ClaudeCodeAdapter(HarnessAdapter):
                 results[aid] = {"state": "gone", "detail": f"session {sid} is not running"}
         return {"harness": self.name, "agents": results, "next_steps": []}
 
-    def spawn(self, core: "UltronCore", team: Mapping[str, Any], specs: List[Dict[str, Any]]) -> Dict[str, Any]:
+    def preflight_spawn(self, team: Mapping[str, Any], specs: List[Dict[str, Any]]) -> None:
         if team["workspace_mode"] == "branch":
             raise ValueError(
                 f"Team '{team['slug']}' uses workspace_mode 'branch', which the claude-code harness does not support yet."
@@ -816,6 +847,71 @@ class ClaudeCodeAdapter(HarnessAdapter):
                     f"'{charter}' must contain the line '{ROLE_CONTEXT_IMPORT}' so the role loads its context."
                 )
         self.check_auth_expiry(self.claude_bin())
+
+    def launch_roles(
+        self, core: "UltronCore", team: Mapping[str, Any], specs: List[Dict[str, Any]]
+    ) -> Tuple[Dict[str, str], Dict[str, str], List[Dict[str, Any]]]:
+        for sp in specs:
+            role_dir = Path(sp["role_dir"])
+            (role_dir / ROLE_CONTEXT_FILENAME).write_text(sp["role_context"], encoding="utf-8")
+            atomic_write_json(
+                role_dir / ".claude" / "settings.json",
+                {**ROLE_CLAUDE_SETTINGS, "env": {ROLE_ID_ENV: sp["agent_id"], HARNESS_ENV: self.name}},
+            )
+        addresses = {sp["role"]: sp["session_name"] for sp in specs}
+        launched: Dict[str, str] = {}
+        for sp in specs:
+            cmd = [self.claude_bin(), "--bg", sp["initial_prompt"], "-n", sp["session_name"],
+                   "--dangerously-skip-permissions"]
+            if sp["claude_model"]:
+                cmd += ["--model", sp["claude_model"]]
+            if sp["target_repo_abs"]:
+                cmd.append(f"--add-dir={sp['target_repo_abs']}")
+            res = subprocess.run(
+                cmd, cwd=sp["role_dir"], capture_output=True, text=True, timeout=120, env=self.launch_env()
+            )
+            match = BG_SESSION_ID_RE.search(res.stdout)
+            if res.returncode != 0 or not match:
+                cleanup_errors = self.rollback_roles(launched)
+                raise RuntimeError(
+                    f"Launching '{sp['agent_id']}' failed (exit {res.returncode}): "
+                    f"{(res.stderr or res.stdout).strip()}. Stopped already-launched roles {sorted(launched)}"
+                    + (f"; cleanup errors: {cleanup_errors}" if cleanup_errors else "")
+                )
+            launched[sp["role"]] = match.group(1)
+        summaries = [
+            {
+                "agent_id": sp["agent_id"],
+                "harness": self.name,
+                "session_name": sp["session_name"],
+                "session_id": launched[sp["role"]],
+                "model": sp["claude_model"] or "inherit",
+            }
+            for sp in specs
+        ]
+        return addresses, launched, summaries
+
+    def rollback_roles(self, session_ids: Mapping[str, str]) -> Dict[str, str]:
+        return {role: err for role, sid in session_ids.items() if (err := self.stop_session(sid))}
+
+    def stop_roles(
+        self, agents_to_kill: List[Mapping[str, Any]], sessions: Mapping[str, Any]
+    ) -> Tuple[Dict[str, str], List[str]]:
+        stop_failures: Dict[str, str] = {}
+        missing_session_ids: List[str] = []
+        for agent in agents_to_kill:
+            aid = agent["agent_id"]
+            sid = str(sessions.get("agents", {}).get(aid, {}).get("session_id", "")).strip()
+            if not sid:
+                missing_session_ids.append(aid)
+                continue
+            err = self.stop_session(sid)
+            if err:
+                stop_failures[aid] = err
+        return stop_failures, missing_session_ids
+
+    def spawn(self, core: "UltronCore", team: Mapping[str, Any], specs: List[Dict[str, Any]]) -> Dict[str, Any]:
+        self.preflight_spawn(team, specs)
         for sp in specs:
             role_dir = Path(sp["role_dir"])
             (role_dir / ROLE_CONTEXT_FILENAME).write_text(sp["role_context"], encoding="utf-8")
@@ -840,9 +936,7 @@ class ClaudeCodeAdapter(HarnessAdapter):
             )
             match = BG_SESSION_ID_RE.search(res.stdout)
             if res.returncode != 0 or not match:
-                cleanup_errors = {
-                    role: err for role, sid in launched.items() if (err := self.stop_session(sid))
-                }
+                cleanup_errors = self.rollback_roles(launched)
                 core.disable_team(team["slug"], archive_ephemeral=was_archived)
                 raise RuntimeError(
                     f"Launching '{sp['agent_id']}' failed (exit {res.returncode}): "
@@ -899,6 +993,11 @@ class ClaudeCodeAdapter(HarnessAdapter):
 
     def doorbell_call(self) -> str:
         return "call `SendMessage` with that address as `to`"
+
+    def doorbell_call_for(self, core: "UltronCore", ctx: Mapping[str, Any]) -> str:
+        if ctx.get("team_is_mixed"):
+            return f'run `{self.core_cmd(core)} doorbell <target_agent_id> "Doorbell: Posted on Thread <thread_id> (\'Title\')..." --from <your_agent_id>` via `Bash`'
+        return self.doorbell_call()
 
     def charters_block(self, ctx: Mapping[str, Any]) -> str:
         return "\nYour team, ancestor and role charters are already loaded from the `AGENTS.md` files in your folder chain."
@@ -1050,16 +1149,19 @@ class OpenCodeAdapter(HarnessAdapter):
                 return None
             return str(exc)
 
-    def spawn(self, core: "UltronCore", team: Mapping[str, Any], specs: List[Dict[str, Any]]) -> Dict[str, Any]:
+    def preflight_spawn(self, team: Mapping[str, Any], specs: List[Dict[str, Any]]) -> None:
         if team["workspace_mode"] == "branch":
             raise ValueError(
                 f"Team '{team['slug']}' uses workspace_mode 'branch', which the opencode harness does not support yet."
             )
-        resolved_models: Dict[str, Optional[Dict[str, str]]] = {}
         for sp in specs:
-            resolved_models[sp["role"]] = resolve_opencode_model(sp["model"])
+            resolve_opencode_model(sp["model"])
         self.check_health()
 
+    def launch_roles(
+        self, core: "UltronCore", team: Mapping[str, Any], specs: List[Dict[str, Any]]
+    ) -> Tuple[Dict[str, str], Dict[str, str], List[Dict[str, Any]]]:
+        resolved_models = {sp["role"]: resolve_opencode_model(sp["model"]) for sp in specs}
         for sp in specs:
             Path(sp["role_context_path"]).write_text(sp["role_context"], encoding="utf-8")
 
@@ -1105,34 +1207,32 @@ class OpenCodeAdapter(HarnessAdapter):
 
         addresses = {role: sid for role, sid, _ in created}
         session_ids = {role: sid for role, sid, _ in created}
-        core.activate_team(team["slug"], addresses, session_ids=session_ids, harness=self.name)
-        return {
-            "harness": self.name,
-            "team_slug": team["slug"],
-            "status": "active",
-            "sessions": [
-                {
-                    "agent_id": sp["agent_id"],
-                    "session_name": sp["session_name"],
-                    "session_id": session_ids[sp["role"]],
-                    "model": (
-                        f"{resolved_models[sp['role']]['providerID']}/{resolved_models[sp['role']]['modelID']}"
-                        if resolved_models[sp["role"]]
-                        else "inherit"
-                    ),
-                }
-                for sp in specs
-            ],
-            "next_steps": [],
-        }
+        summaries = [
+            {
+                "agent_id": sp["agent_id"],
+                "harness": self.name,
+                "session_name": sp["session_name"],
+                "session_id": session_ids[sp["role"]],
+                "model": (
+                    f"{resolved_models[sp['role']]['providerID']}/{resolved_models[sp['role']]['modelID']}"
+                    if resolved_models[sp["role"]]
+                    else "inherit"
+                ),
+            }
+            for sp in specs
+        ]
+        return addresses, session_ids, summaries
 
-    def stop(
-        self, core: "UltronCore", plan: Dict[str, Any], sessions: Mapping[str, Any], cascade: bool
-    ) -> Dict[str, Any]:
+    def rollback_roles(self, session_ids: Mapping[str, str]) -> Dict[str, str]:
+        return {role: err for role, sid in session_ids.items() if (err := self._delete_session(sid))}
+
+    def stop_roles(
+        self, agents_to_kill: List[Mapping[str, Any]], sessions: Mapping[str, Any]
+    ) -> Tuple[Dict[str, str], List[str]]:
         self.check_health()
         stop_failures: Dict[str, str] = {}
         missing_session_ids: List[str] = []
-        for agent in plan["agents_to_kill"]:
+        for agent in agents_to_kill:
             aid = agent["agent_id"]
             sid = str(sessions.get("agents", {}).get(aid, {}).get("session_id") or agent.get("conversation_id") or "").strip()
             if not sid:
@@ -1148,6 +1248,24 @@ class OpenCodeAdapter(HarnessAdapter):
             err = self._delete_session(sid, directory=directory)
             if err:
                 stop_failures[aid] = err
+        return stop_failures, missing_session_ids
+
+    def spawn(self, core: "UltronCore", team: Mapping[str, Any], specs: List[Dict[str, Any]]) -> Dict[str, Any]:
+        self.preflight_spawn(team, specs)
+        addresses, session_ids, summaries = self.launch_roles(core, team, specs)
+        core.activate_team(team["slug"], addresses, session_ids=session_ids, harness=self.name)
+        return {
+            "harness": self.name,
+            "team_slug": team["slug"],
+            "status": "active",
+            "sessions": summaries,
+            "next_steps": [],
+        }
+
+    def stop(
+        self, core: "UltronCore", plan: Dict[str, Any], sessions: Mapping[str, Any], cascade: bool
+    ) -> Dict[str, Any]:
+        stop_failures, missing_session_ids = self.stop_roles(plan["agents_to_kill"], sessions)
         if not stop_failures:
             core.disable_team(plan["team_slug"], cascade=cascade)
         return {
@@ -3149,11 +3267,12 @@ class UltronCore:
         team_slug: str,
         role: Optional[str] = None,
         mission_brief: str = "",
-        harness: str = "antigravity",
+        harness: Optional[str] = "antigravity",
     ) -> List[Dict[str, Any]]:
-        adapter = harness_adapter(harness)
         clean_team = validate_slug(team_slug, "team slug")
         clean_role = validate_role_slug(role) if role else None
+        if harness:
+            harness_adapter(harness)
 
         with self._lock(exclusive=False):
             teams_by_slug, _, _ = self._scan_state_unlocked()
@@ -3164,6 +3283,11 @@ class UltronCore:
             layer = team["layer"]
             lineage_slugs: List[str] = team["lineage"]
             lineage_display = " -> ".join([PRIME_ID, *lineage_slugs])
+            default_harness = harness or team.get("harness") or "antigravity"
+            all_team_harnesses = {
+                (r.get("raw_harness") or default_harness) for r in team["roles"]
+            }
+            team_is_mixed = len(all_team_harnesses) > 1
 
             role_objs = [
                 r
@@ -3236,29 +3360,32 @@ class UltronCore:
                     f"- **Strict External Boundary:** Never doorbell external teams or `{PRIME_ID}` directly."
                 )
 
-            specs.append(
-                adapter.build_spec(
-                    self,
-                    {
-                        "agent_id": aid,
-                        "role": r,
-                        "team": team,
-                        "team_slug": clean_team,
-                        "layer": layer,
-                        "lineage_display": lineage_display,
-                        "role_dir": role_dir,
-                        "role_workspace_rel": role_ws_rel,
-                        "role_charter": role_charter,
-                        "inherited_charters": inherited_charters,
-                        "project_decisions_block": project_decisions_block,
-                        "routing_summary": routing_summary,
-                        "read_only": not bool(r["write_tools"]),
-                        "target_repo": r.get("target_repo") or "",
-                        "target_repo_abs": r.get("target_repo_abs") or "",
-                        "mission_brief": mission_brief.strip(),
-                    },
-                )
+            role_adapter = harness_adapter(r.get("raw_harness") or default_harness)
+            spec = role_adapter.build_spec(
+                self,
+                {
+                    "agent_id": aid,
+                    "role": r,
+                    "team": team,
+                    "team_slug": clean_team,
+                    "layer": layer,
+                    "lineage_display": lineage_display,
+                    "role_dir": role_dir,
+                    "role_workspace_rel": role_ws_rel,
+                    "role_charter": role_charter,
+                    "inherited_charters": inherited_charters,
+                    "project_decisions_block": project_decisions_block,
+                    "routing_summary": routing_summary,
+                    "read_only": not bool(r["write_tools"]),
+                    "target_repo": r.get("target_repo") or "",
+                    "target_repo_abs": r.get("target_repo_abs") or "",
+                    "mission_brief": mission_brief.strip(),
+                    "team_is_mixed": team_is_mixed,
+                },
             )
+            if team_is_mixed:
+                spec["harness"] = role_adapter.name
+            specs.append(spec)
         return specs
 
     def activate_agent(
@@ -3417,7 +3544,7 @@ class UltronCore:
         team = self.get_team(clean_team)
         if not team:
             raise ValueError(f"Team '{clean_team}' does not exist.")
-        adapter = harness_adapter(resolve_harness(harness or team["harness"] or None, self))
+        default_harness = resolve_harness(harness or team["harness"] or None, self)
         if team["status"] == "active":
             raise ValueError(f"Team '{clean_team}' is already active. Run stop-team first.")
         if team["parent_team"]:
@@ -3426,14 +3553,80 @@ class UltronCore:
                 raise ValueError(
                     f"Cannot spawn team '{clean_team}': parent team '{team['parent_team']}' is not active."
                 )
+
+        role_harness_map = {
+            r["role"]: (r.get("raw_harness") or default_harness) for r in team["roles"]
+        }
         prime_harness = self.get_prime_harness()
-        if prime_harness and prime_harness != adapter.name and not adapter.launches_from_cli:
-            raise ValueError(
-                f"ULTRON PRIME runs on '{prime_harness}', which cannot launch '{adapter.name}' sessions. "
-                f"Only a Prime on '{adapter.name}' can spawn team '{clean_team}'."
-            )
-        specs = self.render_spawn(clean_team, mission_brief=mission_brief, harness=adapter.name)
-        return adapter.spawn(self, team, specs)
+        for h_name in sorted(set(role_harness_map.values())):
+            h_adapter = harness_adapter(h_name)
+            if prime_harness and prime_harness != h_adapter.name and not h_adapter.launches_from_cli:
+                raise ValueError(
+                    f"ULTRON PRIME runs on '{prime_harness}', which cannot launch '{h_adapter.name}' sessions. "
+                    f"Only a Prime on '{h_adapter.name}' can spawn team '{clean_team}'."
+                )
+
+        specs = self.render_spawn(clean_team, mission_brief=mission_brief, harness=default_harness)
+        groups: Dict[str, List[Dict[str, Any]]] = {}
+        for sp in specs:
+            h_name = role_harness_map[sp["role"]]
+            groups.setdefault(h_name, []).append(sp)
+
+        if len(groups) == 1:
+            sole_harness, sole_specs = next(iter(groups.items()))
+            return harness_adapter(sole_harness).spawn(self, team, sole_specs)
+
+        # Mixed-harness single-phase launch:
+        # 1. Preflight ALL involved harnesses before launching any role.
+        ordered_harnesses = sorted(
+            groups.keys(),
+            key=lambda h: (0 if any(sp["role"] == "lead" for sp in groups[h]) else 1, h),
+        )
+        for h_name in ordered_harnesses:
+            harness_adapter(h_name).preflight_spawn(team, groups[h_name])
+
+        # 2. Launch each harness group, rolling back all already-launched groups on error.
+        all_addresses: Dict[str, str] = {}
+        all_session_ids: Dict[str, str] = {}
+        all_role_harnesses: Dict[str, str] = {}
+        all_sessions: List[Dict[str, Any]] = []
+        launched_by_harness: Dict[str, Dict[str, str]] = {}
+        try:
+            for h_name in ordered_harnesses:
+                h_adapter = harness_adapter(h_name)
+                addrs, sids, summaries = h_adapter.launch_roles(self, team, groups[h_name])
+                launched_by_harness[h_name] = sids
+                all_addresses.update(addrs)
+                all_session_ids.update(sids)
+                for r_slug in addrs:
+                    all_role_harnesses[r_slug] = h_name
+                all_sessions.extend(summaries)
+        except Exception as exc:
+            cleanup_errors: Dict[str, Dict[str, str]] = {}
+            for h_name, sids in launched_by_harness.items():
+                errs = harness_adapter(h_name).rollback_roles(sids)
+                if errs:
+                    cleanup_errors[h_name] = errs
+            raise RuntimeError(
+                f"Launching mixed-harness team '{clean_team}' failed: {exc}. "
+                f"Rolled back harnesses {sorted(launched_by_harness)}"
+                + (f"; cleanup errors: {cleanup_errors}" if cleanup_errors else "")
+            ) from exc
+
+        self.activate_team(
+            clean_team,
+            all_addresses,
+            session_ids=all_session_ids,
+            role_harnesses=all_role_harnesses,
+        )
+        return {
+            "harness": "mixed",
+            "harnesses": sorted(groups.keys()),
+            "team_slug": clean_team,
+            "status": "active",
+            "sessions": all_sessions,
+            "next_steps": [],
+        }
 
     def stop_team(
         self, team_slug: str, cascade: bool = False, harness: Optional[str] = None
@@ -3442,18 +3635,38 @@ class UltronCore:
         plan = self.prepare_disable(clean_team, cascade=cascade)
         with self._lock(exclusive=False):
             sessions = self._read_sessions_unlocked()
-        recorded = {
-            str(sessions["agents"].get(a["agent_id"], {}).get("harness", "")) for a in plan["agents_to_kill"]
-        } - {""}
-        if harness:
-            recorded.add(harness)
-        if len(recorded) > 1:
-            raise ValueError(
-                f"Teams {plan['teams_affected']} run on more than one harness {sorted(recorded)}. "
-                f"Stop the child teams first, one harness at a time."
-            )
-        adapter = harness_adapter(resolve_harness(next(iter(recorded), None), self))
-        return adapter.stop(self, plan, sessions, cascade)
+
+        groups: Dict[str, List[Dict[str, Any]]] = {}
+        for agent in plan["agents_to_kill"]:
+            aid = agent["agent_id"]
+            rec_h = str(sessions["agents"].get(aid, {}).get("harness", "")).strip()
+            h_name = harness_adapter(resolve_harness(rec_h or harness or None, self)).name
+            groups.setdefault(h_name, []).append(agent)
+
+        if not groups:
+            adapter = harness_adapter(resolve_harness(harness or None, self))
+            return adapter.stop(self, plan, sessions, cascade)
+        if len(groups) == 1:
+            sole_h = next(iter(groups))
+            return harness_adapter(sole_h).stop(self, plan, sessions, cascade)
+
+        stop_failures: Dict[str, str] = {}
+        missing_session_ids: List[str] = []
+        for h_name, grp_agents in sorted(groups.items()):
+            errs, missing = harness_adapter(h_name).stop_roles(grp_agents, sessions)
+            stop_failures.update(errs)
+            missing_session_ids.extend(missing)
+        if not stop_failures:
+            self.disable_team(clean_team, cascade=cascade)
+        return {
+            **plan,
+            "harness": "mixed",
+            "harnesses": sorted(groups.keys()),
+            "status": "disabled" if not stop_failures else "partial_stop",
+            "stop_failures": stop_failures,
+            "missing_session_ids": missing_session_ids,
+            "next_steps": [],
+        }
 
     def probe_liveness(self, team_slug: Optional[str] = None, harness: Optional[str] = None) -> Dict[str, Any]:
         fallback = resolve_harness_or_blank(harness, self)
@@ -6116,36 +6329,34 @@ def main(argv: Optional[List[str]] = None) -> int:
             )
             if args.json:
                 print(json.dumps(specs, indent=2, sort_keys=True))
-            elif harness == "claude-code":
-                for s in specs:
-                    print("=" * 80)
-                    print(f"SPAWN SPEC FOR: {s['agent_id']} (session {s['session_name']})")
-                    print(f"  Model={s['claude_model'] or 'inherit'} | Dir={s['role_dir']}")
-                    print("-" * 80)
-                    print(s["role_context"])
-            elif harness == "opencode":
-                for s in specs:
-                    print("=" * 80)
-                    print(f"SPAWN SPEC FOR: {s['agent_id']} (opencode title={s['session_name']})")
-                    print(f"  Model={s['model']} | Dir={s['role_dir']} | ContextFile={s['role_context_path']}")
-                    print("-" * 80)
-                    print(s["role_context"])
             else:
                 for s in specs:
+                    sp_harness = s.get("harness") or harness
                     print("=" * 80)
-                    print(
-                        f"SPAWN SPEC FOR: {s['agent_id']} (agentapi title={s['session_name']})"
-                    )
-                    print(
-                        f"  Model={s['antigravity_model'] or 'inherit'} | "
-                        f"Workspace={s['workspace_mode']} | "
-                        f"ContextFile={s['role_context_path']}"
-                    )
-                    print("-" * 80)
-                    print(s["role_context"])
-                    print("-" * 80)
-                    print("[INITIAL PROMPT]")
-                    print(s["initial_prompt"])
+                    if sp_harness == "claude-code":
+                        print(f"SPAWN SPEC FOR: {s['agent_id']} (session {s['session_name']})")
+                        print(f"  Model={s['claude_model'] or 'inherit'} | Dir={s['role_dir']}")
+                        print("-" * 80)
+                        print(s["role_context"])
+                    elif sp_harness == "opencode":
+                        print(f"SPAWN SPEC FOR: {s['agent_id']} (opencode title={s['session_name']})")
+                        print(f"  Model={s['model']} | Dir={s['role_dir']} | ContextFile={s['role_context_path']}")
+                        print("-" * 80)
+                        print(s["role_context"])
+                    else:
+                        print(
+                            f"SPAWN SPEC FOR: {s['agent_id']} (agentapi title={s['session_name']})"
+                        )
+                        print(
+                            f"  Model={s['antigravity_model'] or 'inherit'} | "
+                            f"Workspace={s['workspace_mode']} | "
+                            f"ContextFile={s['role_context_path']}"
+                        )
+                        print("-" * 80)
+                        print(s["role_context"])
+                        print("-" * 80)
+                        print("[INITIAL PROMPT]")
+                        print(s["initial_prompt"])
 
         elif cmd == "spawn-team":
             res = core.spawn_team(team_slug=args.team, mission_brief=args.brief, harness=args.harness)

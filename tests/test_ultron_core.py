@@ -1994,12 +1994,16 @@ class ClaudeCodeLifecycleTestCase(unittest.TestCase):
         self.assertEqual(res["harness"], "antigravity")
         self.assertEqual(self.calls(), [])
 
-    def test_cascade_stop_across_harnesses_is_refused(self) -> None:
+    def test_cascade_stop_across_harnesses_stops_both_harnesses(self) -> None:
         self.core.spawn_team("api")
         self.core.create_team(slug="web", name="Web", mission="m", parent_team="api")
         self.core.activate_team("web", {"lead": "u3"}, harness="antigravity")
-        with self.assertRaisesRegex(ValueError, "more than one harness"):
-            self.core.stop_team("api", cascade=True)
+        res = self.core.stop_team("api", cascade=True)
+        self.assertEqual(res["harness"], "mixed")
+        self.assertEqual(res["harnesses"], ["antigravity", "claude-code"])
+        self.assertEqual(res["status"], "disabled")
+        self.assertEqual(self.core.get_team("api")["status"], "disabled")
+        self.assertEqual(self.core.get_team("web")["status"], "disabled")
 
     def test_liveness_covers_a_mixed_hive(self) -> None:
         self.core.spawn_team("api")
