@@ -3267,7 +3267,7 @@ class UltronCore:
         team_slug: str,
         role: Optional[str] = None,
         mission_brief: str = "",
-        harness: Optional[str] = "antigravity",
+        harness: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         clean_team = validate_slug(team_slug, "team slug")
         clean_role = validate_role_slug(role) if role else None

@@ -3043,6 +3043,98 @@ class OpenCodeLifecycleTestCase(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "opencode serve"):
                 self.core.spawn_team("down-team")
 
+    def test_mixed_three_harness_coding_light_team_lifecycle_and_rollback(self) -> None:
+        shutil.copytree(REPO_ROOT / "ultron" / "core" / "blueprints", self.root / "ultron" / "core" / "blueprints")
+        fake_claude = self.root / "fake_claude"
+        fake_claude.write_text(FAKE_CLAUDE, encoding="utf-8")
+        fake_claude.chmod(0o755)
+        claude_log = self.root / "claude_calls.jsonl"
+        fake_agentapi = self.root / "fake_agentapi"
+        fake_agentapi.write_text(FAKE_AGENTAPI, encoding="utf-8")
+        fake_agentapi.chmod(0o755)
+        agy_log = self.root / "agentapi_calls.jsonl"
+
+        env = {
+            "ULTRON_CLAUDE_BIN": str(fake_claude),
+            "FAKE_CLAUDE_LOG": str(claude_log),
+            "ULTRON_AGENTAPI_BIN": str(fake_agentapi),
+            "FAKE_AGENTAPI_LOG": str(agy_log),
+            "ANTIGRAVITY_LS_ADDRESS": "localhost:12345",
+            "ANTIGRAVITY_CSRF_TOKEN": "test-csrf",
+        }
+        with mock.patch.dict(os.environ, env):
+            self.core.register_prime("prime-uuid", harness="antigravity")
+            self.core.create_team(
+                slug="xcom-mix",
+                blueprint="coding-light",
+                mission="Mixed 3-harness solver pod",
+                default_model="medium",
+                harness="claude-code",
+            )
+            self.core.set_team_harness("xcom-mix", "antigravity", role="lead")
+            self.core.set_model("xcom-mix", "gemini-4-hydrogen-medium", role="lead")
+            self.core.set_team_harness("xcom-mix", "opencode", role="dev")
+            self.core.set_model("xcom-mix", "llamacpp/qwen3.5-9b", role="dev")
+
+            # 1. render-spawn routes each role to its harness & switches Claude Code roles to core.py doorbell
+            specs = {s["role"]: s for s in self.core.render_spawn("xcom-mix")}
+            self.assertEqual(
+                {r: s["harness"] for r, s in specs.items()},
+                {"lead": "antigravity", "spec": "claude-code", "qa": "claude-code", "dev": "opencode"},
+            )
+            self.assertIn("doorbell <target_agent_id>", specs["spec"]["role_context"])
+            self.assertNotIn("call `SendMessage` with that address", specs["spec"]["role_context"])
+
+            # 2. Single-step spawn-team across all 3 harnesses
+            spawned = self.core.spawn_team("xcom-mix", mission_brief="Build solver")
+            self.assertEqual(spawned["harness"], "mixed")
+            self.assertEqual(spawned["harnesses"], ["antigravity", "claude-code", "opencode"])
+            self.assertEqual(spawned["status"], "active")
+            self.assertEqual(len(spawned["sessions"]), 4)
+            self.assertEqual(self.core.get_agent("xcom-mix/lead")["harness"], "antigravity")
+            self.assertEqual(self.core.get_agent("xcom-mix/spec")["harness"], "claude-code")
+            self.assertEqual(self.core.get_agent("xcom-mix/qa")["harness"], "claude-code")
+            self.assertEqual(self.core.get_agent("xcom-mix/dev")["harness"], "opencode")
+
+            # 3. Liveness probes all 3 harnesses
+            live = self.core.probe_liveness("xcom-mix")
+            self.assertEqual(live["harnesses"], ["antigravity", "claude-code", "opencode"])
+            self.assertEqual({a: r["state"] for a, r in live["agents"].items()}, {
+                "xcom-mix/lead": "alive",
+                "xcom-mix/spec": "alive",
+                "xcom-mix/qa": "alive",
+                "xcom-mix/dev": "alive",
+            })
+
+            # 4. Doorbell wakes each harness cleanly
+            self.assertEqual(self.core.doorbell("xcom-mix/lead", "ping", sender="ultron-prime")["harness"], "antigravity")
+            self.assertEqual(self.core.doorbell("xcom-mix/spec", "ping", sender="xcom-mix/lead")["harness"], "claude-code")
+            self.assertEqual(self.core.doorbell("xcom-mix/dev", "ping", sender="xcom-mix/spec")["harness"], "opencode")
+
+            # 5. Stop-team tears down all 3 harnesses cleanly
+            stopped = self.core.stop_team("xcom-mix")
+            self.assertEqual(stopped["harness"], "mixed")
+            self.assertEqual(stopped["status"], "disabled")
+            self.assertEqual(self.state["sessions"], {})
+            self.assertEqual(self.core.get_team("xcom-mix")["status"], "disabled")
+
+            # 6. Cross-harness rollback: OpenCode fails after Claude Code launched -> Claude Code sessions stopped
+            self.state["prompt_calls"] = 0
+            self.state["fail_prompt_on_call"] = 1
+            claude_stops_before = sum(
+                1 for l in claude_log.read_text(encoding="utf-8").splitlines()
+                if json.loads(l)["args"][:1] == ["stop"]
+            )
+            with self.assertRaisesRegex(RuntimeError, "Rolled back harnesses"):
+                self.core.spawn_team("xcom-mix")
+            claude_stops_after = sum(
+                1 for l in claude_log.read_text(encoding="utf-8").splitlines()
+                if json.loads(l)["args"][:1] == ["stop"]
+            )
+            self.assertGreaterEqual(claude_stops_after - claude_stops_before, 2)
+            self.assertEqual(self.state["sessions"], {})
+            self.assertEqual(self.core.get_team("xcom-mix")["status"], "disabled")
+
 
 if __name__ == "__main__":
     unittest.main()
