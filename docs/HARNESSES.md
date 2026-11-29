@@ -80,10 +80,65 @@ Sessions are named `ultron--<team>--<role>`; that name is the role's doorbell ad
   host cron/timer calling `core.py doorbell ultron-prime "Safety Cron tick..."` for periodic wakeups.
 - `workspace_mode: branch` is not supported yet.
 
+## Pi requirements (`pi`)
+
+- **Binary:** `pi` on `PATH` (or `ULTRON_PI_BIN`). Install via `curl -fsSL https://pi.dev/install.sh | sh`
+  (recommended; handles Node >= 22.19) or `npm install -g --ignore-scripts @earendil-works/pi-coding-agent`.
+- **Auth:** Supports subscriptions via `pi auth login <provider>`, standard provider API keys
+  (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, etc.), and local OpenAI-compatible / `llama.cpp` endpoints.
+- **Turn-based queue & cross-version session continuity:** Each role gets an isolated
+  `--session-dir` under `ultron/core/.runtime/turn_workers/<session_id>/pi_sessions/` and is driven
+  by ULTRON's serialized `flock` turn worker (`--continue` on subsequent doorbells, working across
+  both Pi `0.74.x` and `1.x`). `stop-team` clears pending doorbells and sends `SIGTERM` to any active turn.
+- **System prompt & read-only enforcement:** Appends `role_context.generated.md` via
+  `--append-system-prompt`. On `read_only_mode` roles, passes `--tools read,bash,grep,find,ls` to
+  strip `edit` and `write` at the harness level while keeping `bash` for `core.py`.
+- **Models:** Pass explicit patterns (`anthropic/claude-sonnet-4-5:high`, `sonnet:medium`), `inherit`,
+  or set `ULTRON_PI_MODEL_{SMALL,MEDIUM,LARGE}` (fails loud on unmapped tiers).
+
+## DeepSeek Harness requirements (`dsh`)
+
+> **Developer Preview Note:** DeepSeek Harness (`@deepseek-ai/dsh` `0.2.2-rc.x` / `deepseek-harness-sdk`)
+> is in upstream developer preview and may introduce breaking CLI/config changes.
+
+- **Binary & `DSH_HOME`:** `dsh` on `PATH` (or `ULTRON_DSH_BIN`). Install via `pip install deepseek-harness-sdk`
+  (bundles native runtime wheel, Python >= 3.10) or `npm install -g @deepseek-ai/dsh` (requires Node >= 24.9.0).
+  ULTRON automatically populates `DSH_HOME` (from `ULTRON_DSH_HOME`, `DSH_HOME`, or `~/.dsh`) because
+  the Python-wheel `dsh` binary refuses to run without an explicit `DSH_HOME`.
+- **Auth:** `DEEPSEEK_API_KEY` (and optional `DEEPSEEK_BASE_URL` for custom/local endpoints) or credentials
+  configured in `$DSH_HOME`.
+- **Turn-based queue & session capture:** Boot runs `dsh --profile headless --json --permission-mode workspace-write --approval-policy never`
+  and captures `sessionId` from the JSONL stream; subsequent doorbells resume via `--session-id <id>`.
+- **Per-role models (`--patch`):** Portable tiers map to `small -> deepseek-flash`, `medium -> inherit`,
+  `large -> deepseek-reasoner` (overridable via `ULTRON_DSH_MODEL_{SMALL,MEDIUM,LARGE}` or explicit
+  `<model>` / `<provider>/<model>`). Non-`inherit` models generate a Cordis `model.patch.yml` targeting
+  `agent-default-model` passed via `--patch`.
+- **External repos & read-only roles:** Read-write roles run in `<target_repo>` with `--add-dir <ultron_root>`;
+  read-only roles run in `<ultron_root>` without adding `<target_repo>` as writable.
+
+## OpenAI Codex CLI requirements (`codex`)
+
+> **Tentative Implementation:** Unit-tested against `codex-cli 0.172.0` CLI contracts and fake-binary
+> E2E lifecycle tests; live subscription E2E verification is deferred pending an active ChatGPT/Codex login.
+
+- **Binary:** `codex` on `PATH` (or `ULTRON_CODEX_BIN`). Install via `npm install -g @openai/codex`.
+- **Auth:** ChatGPT Plus/Pro/Team/Enterprise subscription via `codex login` (`~/.codex/auth.json` / `$CODEX_HOME`),
+  or `CODEX_API_KEY` / `OPENAI_API_KEY`.
+- **Turn-based queue & `thread_id` capture:** Boot runs `codex exec --json -C <cwd> -s workspace-write -c approval_policy="never" --skip-git-repo-check`
+  and captures `thread_id` from the first `{"type":"thread.started","thread_id":"..."}` event; subsequent
+  doorbells resume via `codex exec --json ... resume <thread_id>`.
+- **Models & reasoning effort:** Portable tiers map to `small -> gpt-5.1-codex-mini`, `medium -> inherit`,
+  `large -> gpt-5.2-codex` (overridable via `ULTRON_CODEX_MODEL_{SMALL,MEDIUM,LARGE}`). Explicit models
+  support an optional `:<effort>` suffix (`low`, `medium`, `high`, `xhigh`, e.g. `gpt-5.2-codex:high` →
+  `-m gpt-5.2-codex -c model_reasoning_effort="high"`).
+- **External repos & OS sandbox read-only:** Read-write roles run with `-C <target_repo> -s workspace-write --add-dir <ultron_root>`.
+  Read-only roles run with `-C <ultron_root> -s workspace-write` (omitting `<target_repo>` from writable dirs)
+  so OS-level Landlock/Seatbelt blocks edits to `<target_repo>` while permitting `core.py` board writes.
+
 ## Mixed hives (per-team & per-role harnesses)
 
-All three harnesses (`antigravity`, `claude-code`, `opencode`) can coexist in one ULTRON Hive —
-**both across teams AND across individual roles inside a single team** — and all three launch
+All six harnesses (`antigravity`, `claude-code`, `opencode`, `pi`, `dsh`, `codex`) can coexist in one ULTRON Hive —
+**both across teams AND across individual roles inside a single team** — and all six launch
 directly from the CLI (`launches_from_cli = True`), completing the full any-Prime × any-Team ×
 any-Role matrix:
 

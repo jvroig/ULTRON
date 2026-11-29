@@ -1,7 +1,7 @@
 # Implementation Plan: Pi Harness (`pi`)
 
 - **Date:** 2026-11-30
-- **Status:** Ready for Implementation (Phase 3)
+- **Status:** Implemented & Unit-Tested (Phase 3 Complete)
 - **Prerequisite Findings:** [2026-11-30_Pi_Harness_Findings.md](2026-11-30_Pi_Harness_Findings.md)
 - **Smoke-Test Verified:** `npx -y @earendil-works/pi-coding-agent` (`v0.74.2` on Node `v22.15.1`, plus `v1.7.0` docs on Node `>=22.19`)
 
