@@ -80,10 +80,19 @@ Sessions are named `ultron--<team>--<role>`; that name is the role's doorbell ad
   host cron/timer calling `core.py doorbell ultron-prime "Safety Cron tick..."` for periodic wakeups.
 - `workspace_mode: branch` is not supported yet.
 
-## Mixed hives
+## Mixed hives (per-team & per-role harnesses)
 
-All three harnesses (`antigravity`, `claude-code`, `opencode`) can coexist in one ULTRON Hive, and
-**all three launch directly from the CLI (`launches_from_cli = True`)**, completing the full
-any-Prime × any-Team matrix. Before spawning Claude Code roles from an Antigravity shell, check
-`ps eww` for a `claude daemon`: one started from that shell passes its `ANTIGRAVITY_*` variables to
-every role.
+All three harnesses (`antigravity`, `claude-code`, `opencode`) can coexist in one ULTRON Hive —
+**both across teams AND across individual roles inside a single team** — and all three launch
+directly from the CLI (`launches_from_cli = True`), completing the full any-Prime × any-Team ×
+any-Role matrix:
+
+- **Inheritance:** Roles inherit their team's `harness` and `default_model` automatically unless
+  overridden via `add-role --harness ... --model ...`, `set-harness <team> --role <role> <harness>`,
+  or `set-model <team> --role <role> <model>` (`--clear` resets a role back to inheriting the team).
+- **Single-step mixed spawn/stop:** `spawn-team` preflights all harnesses up front, launches each
+  harness group with cross-harness rollback on error, and switches Claude Code roles in mixed teams
+  to `core.py doorbell` automatically. `stop-team` (including `--cascade`) stops all involved
+  harnesses cleanly.
+- Before spawning Claude Code roles from an Antigravity shell, check `ps eww` for a `claude daemon`:
+  one started from that shell passes its `ANTIGRAVITY_*` variables to every role.

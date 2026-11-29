@@ -1,7 +1,7 @@
 # Implementation Plan: Per-Role Harness & Model Overrides
 
 - **Date:** 2026-11-29
-- **Status:** Proposed — awaiting Commander go-ahead
+- **Status:** Implemented (2026-11-29 — 102/102 unit tests passing with `-W error`)
 - **Prerequisite (Complete):** All three harnesses (`antigravity`, `claude-code`, `opencode`) now have `launches_from_cli = True` (`60c8fa3`..`a8c9378`), enabling single-phase CLI spawning and teardown across mixed-harness teams with zero two-phase `awaiting_prime` complexity.
 
 ---

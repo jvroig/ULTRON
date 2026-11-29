@@ -660,11 +660,11 @@ All harnesses render one template, `role_context.md.tmpl`, with harness placehol
 - **Claude Code:** charters arrive through the `AGENTS.md` chain (root → team → role), which Claude Code loads only if no `CLAUDE.md` / `CLAUDE.local.md` exists at or above the role folder. The role's `AGENTS.md` ends with `@role_context.generated.md`; imports resolve only in the working directory's own file, so the import must live there. Reading files in another folder can load that folder's `AGENTS.md`; role context and `ULTRON_PRIME.md` state that other agents' charters do not apply to the reader.
 - **Claude Code session env:** the first `claude --bg` starts a shared `claude daemon` whose environment later `--bg` sessions inherit. Per-role values therefore go in the role's `.claude/settings.json` `env`, never in the launch environment.
 
-### 8.4 Mixed Hives
-- Each team runs on one harness; teams under one Prime may differ (`create-team --harness`, `set-harness`).
-- All three harnesses (`antigravity`, `claude-code`, `opencode`) have `launches_from_cli = True`, so a Prime on any harness can spawn teams on any harness directly from the CLI.
-- Cross-team doorbells use the shell doorbell (§7.2); `opencode` can target either a local or remote `ULTRON_OPENCODE_URL` server.
-- `liveness` probes each harness separately; `stop-team --cascade` refuses a subtree spanning harnesses.
+### 8.4 Mixed Hives (Per-Team & Per-Role Harnesses)
+- Harnesses and models follow clean inheritance: `role.json` override → `team.json` default → Prime's harness (`add-role --harness`, `set-harness <team> [--role <role>]`, `set-model <team> [--role <role>]`).
+- A single team (including blueprints like `coding-light`) can mix roles across `antigravity`, `claude-code`, and `opencode` (e.g., Antigravity Lead + Claude Code Spec/QA + local GPU OpenCode Dev).
+- All three harnesses (`antigravity`, `claude-code`, `opencode`) have `launches_from_cli = True`, so `spawn-team` preflights and launches all involved harnesses in a single pass with cross-harness rollback on error, and `stop-team` (including `--cascade`) tears down all involved harnesses cleanly.
+- Inside a mixed-harness team, all roles (including Claude Code) route intra-team wakes through `core.py doorbell` (§7.2); `liveness` probes each harness separately.
 
 ---
 
