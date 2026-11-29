@@ -2705,6 +2705,57 @@ class AntigravitySwarmTestCase(unittest.TestCase):
                     self.core.spawn_team("agy-fail")
             self.assertEqual(self.core.get_team("agy-fail")["status"], "disabled")
 
+    def test_per_role_harness_and_model_inheritance_and_cli_overrides(self) -> None:
+        self.core.create_team(
+            slug="mix-cfg", name="Mix Cfg", mission="Test inheritance",
+            default_model="medium", harness="claude-code",
+        )
+        r_dev = self.core.add_role(
+            "mix-cfg", "dev", "Dev", "Code",
+            model="llamacpp/qwen3.5-9b", harness="opencode",
+        )
+        r_qa = self.core.add_role("mix-cfg", "qa", "QA", "Test")
+
+        # Inherited vs overridden harness & model
+        self.assertEqual(r_dev["raw_harness"], "opencode")
+        self.assertEqual(r_dev["configured_harness"], "opencode")
+        self.assertEqual(r_dev["model"], "llamacpp/qwen3.5-9b")
+        self.assertEqual(r_qa["raw_harness"], "")
+        self.assertEqual(r_qa["configured_harness"], "claude-code")
+        self.assertEqual(r_qa["model"], "medium")
+
+        # CLI set-harness --role overrides lead, and --clear resets it back to team harness
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = ultron_main(["--root", str(self.root), "set-harness", "mix-cfg", "--role", "lead", "antigravity"])
+        self.assertEqual(rc, 0, err.getvalue())
+        self.assertEqual(self.core.get_agent("mix-cfg/lead")["raw_harness"], "antigravity")
+        self.assertEqual(self.core.get_agent("mix-cfg/lead")["configured_harness"], "antigravity")
+
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = ultron_main(["--root", str(self.root), "set-harness", "mix-cfg", "--role", "lead", "--clear"])
+        self.assertEqual(rc, 0, err.getvalue())
+        self.assertEqual(self.core.get_agent("mix-cfg/lead")["raw_harness"], "")
+        self.assertEqual(self.core.get_agent("mix-cfg/lead")["configured_harness"], "claude-code")
+
+        # CLI set-model --role --clear resets dev back to team default_model
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = ultron_main(["--root", str(self.root), "set-model", "mix-cfg", "--role", "dev", "--clear"])
+        self.assertEqual(rc, 0, err.getvalue())
+        self.assertEqual(self.core.get_agent("mix-cfg/dev")["model"], "medium")
+
+        # activate_team with role_harnesses binds per-role harnesses atomically
+        self.core.activate_team(
+            "mix-cfg",
+            {"lead": "u-lead", "dev": "ses-dev", "qa": "ultron--mix-cfg--qa"},
+            role_harnesses={"lead": "antigravity", "dev": "opencode", "qa": "claude-code"},
+        )
+        self.assertEqual(self.core.get_agent("mix-cfg/lead")["harness"], "antigravity")
+        self.assertEqual(self.core.get_agent("mix-cfg/dev")["harness"], "opencode")
+        self.assertEqual(self.core.get_agent("mix-cfg/qa")["harness"], "claude-code")
+
 
 class OpenCodeLifecycleTestCase(unittest.TestCase):
     """Tests OpenCodeAdapter end-to-end against a stdlib ThreadingHTTPServer mock of `opencode serve`."""

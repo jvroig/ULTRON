@@ -1573,7 +1573,11 @@ class UltronCore:
                             f"Role directory '{role_dir.name}' mismatches role.json role '{r_slug}'."
                         )
                     aid = f"{slug}/{r_slug}"
-                    r_model = normalize_model(raw_r.get("model", model), f"'{r_manifest}'")
+                    r_model = normalize_model(raw_r.get("model") or model, f"'{r_manifest}'")
+                    raw_r_harness = str(raw_r.get("harness") or "").strip()
+                    if raw_r_harness and raw_r_harness not in HARNESS_ADAPTERS:
+                        raise ValueError(f"Invalid harness '{raw_r_harness}' in '{r_manifest}'.")
+                    effective_r_harness = raw_r_harness or team_harness
 
                     r_reg_at = str(raw_r.get("registered_at") or created_at)
                     sess = live_agents.get(aid, {})
@@ -1589,10 +1593,12 @@ class UltronCore:
 
                     role_obj = {
                         "agent_id": aid,
+                        "configured_harness": effective_r_harness,
                         "conversation_id": cid if r_status == "active" else "",
                         "last_seen": r_seen,
                         "mcp_tools": bool(raw_r.get("mcp_tools", True)),
                         "model": r_model,
+                        "raw_harness": raw_r_harness,
                         "registered_at": r_reg_at,
                         "responsibilities": str(raw_r.get("responsibilities", "")).strip(),
                         "role": r_slug,
@@ -2572,6 +2578,7 @@ class UltronCore:
         write_tools: bool = True,
         mcp_tools: bool = True,
         target_repo: str = "",
+        harness: str = "",
     ) -> Dict[str, Any]:
         clean_team = validate_slug(team_slug, "team slug")
         clean_role = validate_role_slug(role)
@@ -2583,6 +2590,7 @@ class UltronCore:
             raise ValueError("Role title cannot be empty.")
         if not clean_resp:
             raise ValueError("Role responsibilities cannot be empty.")
+        clean_harness = harness_adapter(harness.strip()).name if (harness or "").strip() else ""
 
         clean_target_repo = (target_repo or "").strip()
         aid = f"{clean_team}/{clean_role}"
@@ -2640,6 +2648,8 @@ class UltronCore:
             }
             if clean_target_repo:
                 role_manifest["target_repo"] = clean_target_repo
+            if clean_harness:
+                role_manifest["harness"] = clean_harness
             atomic_write_json(role_dir / "role.json", role_manifest)
 
             # Update team.json updated_at
@@ -2704,9 +2714,13 @@ class UltronCore:
             teams_after, _, _ = self._scan_state_unlocked()
             return teams_after[clean_team]
 
-    def set_team_harness(self, team_slug: str, harness: str = "") -> Dict[str, Any]:
+    def set_team_harness(
+        self, team_slug: str, harness: str = "", role: Optional[str] = None
+    ) -> Dict[str, Any]:
         clean_team = validate_slug(team_slug, "team slug")
-        clean_harness = harness_adapter(harness.strip()).name if harness.strip() else ""
+        clean_harness = harness_adapter(harness.strip()).name if (harness or "").strip() else ""
+        clean_role = validate_role_slug(role) if role else None
+        iso = now_iso()
         with self._lock(exclusive=True):
             teams_by_slug, _, _ = self._scan_state_unlocked()
             team_obj = teams_by_slug.get(clean_team)
@@ -2714,23 +2728,48 @@ class UltronCore:
                 raise ValueError(f"Team '{clean_team}' does not exist.")
             if team_obj["status"] == "active":
                 raise ValueError(f"Team '{clean_team}' is active. Run stop-team before changing its harness.")
+            if clean_role:
+                role_match = next(
+                    (r for r in team_obj["roles"] if r["role"] == clean_role), None
+                )
+                if not role_match:
+                    raise ValueError(
+                        f"Role '{clean_role}' does not exist in team '{clean_team}'."
+                    )
+                role_manifest_path = self._abs_from_rel(role_match["role_path"]) / "role.json"
+                role_manifest = json.loads(role_manifest_path.read_text(encoding="utf-8"))
+                if clean_harness:
+                    role_manifest["harness"] = clean_harness
+                else:
+                    role_manifest.pop("harness", None)
+                role_manifest["updated_at"] = iso
+                atomic_write_json(role_manifest_path, role_manifest)
+                _, agents_after, _ = self._scan_state_unlocked()
+                return agents_after[f"{clean_team}/{clean_role}"]
+
             manifest_path = self._abs_from_rel(team_obj["hive_path"]) / "team.json"
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             if clean_harness:
                 manifest["harness"] = clean_harness
             else:
                 manifest.pop("harness", None)
-            manifest["updated_at"] = now_iso()
+            manifest["updated_at"] = iso
             atomic_write_json(manifest_path, manifest)
             teams_after, _, _ = self._scan_state_unlocked()
             return teams_after[clean_team]
 
     def set_model(
-        self, team_slug: str, model: str, role: Optional[str] = None
+        self,
+        team_slug: str,
+        model: str = "",
+        role: Optional[str] = None,
+        clear: bool = False,
     ) -> Dict[str, Any]:
         clean_team = validate_slug(team_slug, "team slug")
-        clean_model = normalize_model(model)
         clean_role = validate_role_slug(role) if role else None
+        if clear and not clean_role:
+            raise ValueError("--clear is only supported with --role to reset a role back to the team's default_model.")
+        clean_model = "" if clear else normalize_model(model)
         iso = now_iso()
         with self._lock(exclusive=True):
             teams_by_slug, _, _ = self._scan_state_unlocked()
@@ -2748,7 +2787,10 @@ class UltronCore:
                     )
                 role_manifest_path = self._abs_from_rel(role_match["role_path"]) / "role.json"
                 role_manifest = json.loads(role_manifest_path.read_text(encoding="utf-8"))
-                role_manifest["model"] = clean_model
+                if clear:
+                    role_manifest.pop("model", None)
+                else:
+                    role_manifest["model"] = clean_model
                 role_manifest["updated_at"] = iso
                 atomic_write_json(role_manifest_path, role_manifest)
                 _, agents_after, _ = self._scan_state_unlocked()
@@ -3281,6 +3323,7 @@ class UltronCore:
         partial: bool = False,
         session_ids: Optional[Mapping[str, str]] = None,
         harness: str = "",
+        role_harnesses: Optional[Mapping[str, str]] = None,
     ) -> Dict[str, Any]:
         clean_team = validate_slug(team_slug, "team slug")
         if not role_uuids:
@@ -3357,9 +3400,10 @@ class UltronCore:
                 }
                 if session_ids and session_ids.get(r_slug):
                     entry["session_id"] = session_ids[r_slug]
-                if harness:
-                    entry["harness"] = harness
-                if harness == "antigravity":
+                r_harness = (role_harnesses.get(r_slug) if role_harnesses else None) or harness
+                if r_harness:
+                    entry["harness"] = r_harness
+                if r_harness == "antigravity":
                     entry["swarm_name"] = swarm_name_for(f"{clean_team}/{r_slug}")
                 sessions["agents"][f"{clean_team}/{r_slug}"] = entry
             self._write_sessions_unlocked(sessions)
@@ -5345,16 +5389,24 @@ def build_parser() -> argparse.ArgumentParser:
         default="",
         help="Optional role-level target repository override",
     )
+    p_ar.add_argument(
+        "--harness",
+        default="",
+        help=f"Optional role-level harness override ({', '.join(sorted(HARNESS_ADAPTERS))}); defaults to team harness",
+    )
 
-    # set-target-repo
-    p_sh = add_cmd("set-harness", "Set or clear the harness a team runs on (team must be stopped)")
+    # set-harness
+    p_sh = add_cmd("set-harness", "Set or clear the harness a team or single role runs on (team must be stopped)")
     p_sh.add_argument("team", help="Team slug")
-    p_sh.add_argument("harness", nargs="?", default="", help=f"One of {sorted(HARNESS_ADAPTERS)}; omit to follow Prime")
+    p_sh.add_argument("harness", nargs="?", default="", help=f"One of {sorted(HARNESS_ADAPTERS)}; omit or pass --clear to inherit")
+    p_sh.add_argument("--role", default=None, help="Optional single role slug to override instead of the team default")
+    p_sh.add_argument("--clear", action="store_true", help="Clear harness override back to inheriting team/Prime")
 
     p_sm = add_cmd("set-model", "Update the persisted model tier or explicit model ID for a team or single role (Prime-only)")
     p_sm.add_argument("team", help="Team slug")
-    p_sm.add_argument("model", help=f"Model tier ({', '.join(sorted(VALID_MODELS))}) or explicit model ID (e.g. gemini-4-argon-high)")
+    p_sm.add_argument("model", nargs="?", default="", help=f"Model tier ({', '.join(sorted(VALID_MODELS))}) or explicit model ID; omit with --role --clear")
     p_sm.add_argument("--role", default=None, help="Optional single role slug to update instead of the whole team")
+    p_sm.add_argument("--clear", action="store_true", help="With --role, clear role override to inherit team default_model")
 
     p_db = add_cmd("doorbell", "Wake an agent on any harness from a shell")
     p_db.add_argument("agent_id", help="Target agent id (e.g. docs/lead or ultron-prime)")
@@ -5938,25 +5990,34 @@ def main(argv: Optional[List[str]] = None) -> int:
                 write_tools=not args.read_only,
                 mcp_tools=not args.no_mcp,
                 target_repo=args.target_repo,
+                harness=args.harness,
             )
             if args.json:
                 print(json.dumps(res, indent=2, sort_keys=True))
             else:
                 repo_note = f", target_repo={res['target_repo']}" if res.get("target_repo") else ""
+                harness_note = f", harness={res['configured_harness']}" if res.get("configured_harness") else ""
                 print(
                     f"[ULTRON] Added Role '{res['agent_id']}' ({res['title']}) at {res['role_path']} "
-                    f"[model={res['model']}, write={res['write_tools']}, status=disabled{repo_note}]"
+                    f"[model={res['model']}, write={res['write_tools']}, status=disabled{harness_note}{repo_note}]"
                 )
 
         elif cmd == "set-harness":
-            res = core.set_team_harness(args.team, args.harness)
+            chosen_harness = "" if args.clear else args.harness
+            res = core.set_team_harness(args.team, chosen_harness, role=args.role)
             if args.json:
                 print(json.dumps(res, indent=2, sort_keys=True))
+            elif args.role:
+                eff = res["configured_harness"] or "follow Prime"
+                label = res["raw_harness"] or f"inherit ({eff})"
+                print(f"[ULTRON] Role '{res['agent_id']}' harness -> {label}")
             else:
                 print(f"[ULTRON] Team '{res['slug']}' harness -> {res['harness'] or 'follow Prime'}")
 
         elif cmd == "set-model":
-            res = core.set_model(args.team, args.model, role=args.role)
+            if not args.clear and not (args.model or "").strip():
+                raise ValueError("Provide a <model> value or pass --role <role> --clear.")
+            res = core.set_model(args.team, args.model, role=args.role, clear=args.clear)
             if args.json:
                 print(json.dumps(res, indent=2, sort_keys=True))
             elif args.role:
