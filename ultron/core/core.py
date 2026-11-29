@@ -26,10 +26,12 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
-from typing import Any, Dict, Iterator, List, Mapping, Optional, Set, Tuple
+import time
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -58,6 +60,32 @@ OPENCODE_MODEL_TIER_ENVS = {
     "medium": "ULTRON_OPENCODE_MODEL_MEDIUM",
     "large": "ULTRON_OPENCODE_MODEL_LARGE",
 }
+PI_MODEL_TIER_ENVS = {
+    "small": "ULTRON_PI_MODEL_SMALL",
+    "medium": "ULTRON_PI_MODEL_MEDIUM",
+    "large": "ULTRON_PI_MODEL_LARGE",
+}
+DSH_MODEL_FOR_TIER = {
+    "small": "deepseek-flash",
+    "medium": "inherit",
+    "large": "deepseek-reasoner",
+}
+DSH_MODEL_TIER_ENVS = {
+    "small": "ULTRON_DSH_MODEL_SMALL",
+    "medium": "ULTRON_DSH_MODEL_MEDIUM",
+    "large": "ULTRON_DSH_MODEL_LARGE",
+}
+CODEX_MODEL_FOR_TIER = {
+    "small": "gpt-5.1-codex-mini",
+    "medium": "inherit",
+    "large": "gpt-5.2-codex",
+}
+CODEX_MODEL_TIER_ENVS = {
+    "small": "ULTRON_CODEX_MODEL_SMALL",
+    "medium": "ULTRON_CODEX_MODEL_MEDIUM",
+    "large": "ULTRON_CODEX_MODEL_LARGE",
+}
+CODEX_REASONING_EFFORTS = frozenset({"low", "medium", "high", "xhigh"})
 # Antigravity `agentapi new-conversation --model=<model_id>` supports the full model roster.
 # Map portable tiers to balanced defaults while also allowing explicit model IDs via --model / set-model:
 # - small  -> gemini-4-hydrogen-medium
@@ -84,12 +112,32 @@ HARNESS_TOOLS = {
         "shell": "bash", "read": "read", "write": "write", "edit": "edit",
         "grep": "grep", "find": "glob", "doorbell": "bash",
     },
+    "pi": {
+        "shell": "bash", "read": "read", "write": "write", "edit": "edit",
+        "grep": "grep", "find": "find", "doorbell": "bash",
+    },
+    "dsh": {
+        "shell": "bash", "read": "read", "write": "write", "edit": "edit",
+        "grep": "grep", "find": "glob", "doorbell": "bash",
+    },
+    "codex": {
+        "shell": "shell", "read": "read_file", "write": "apply_patch", "edit": "apply_patch",
+        "grep": "rg", "find": "find", "doorbell": "shell",
+    },
 }
 CLAUDE_BIN_ENV = "ULTRON_CLAUDE_BIN"
 HARNESS_ENV = "ULTRON_HARNESS"
 BG_SESSION_ID_RE = re.compile(r"claude attach\s+([A-Za-z0-9_-]+)")
 ANTIGRAVITY_ENV_MARKERS = ("ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID")
 OPENCODE_ENV_MARKERS = ("OPENCODE", "OPENCODE_SESSION_ID")
+PI_ENV_MARKERS = ("PI_CODING_AGENT_SESSION_DIR", "PI_CODING_AGENT_DIR")
+DSH_ENV_MARKERS = ("DSH_SESSION_ID",)
+CODEX_ENV_MARKERS = ("CODEX_THREAD_ID", "CODEX_SANDBOX")
+PI_BIN_ENV = "ULTRON_PI_BIN"
+DSH_BIN_ENV = "ULTRON_DSH_BIN"
+DSH_HOME_ENV = "ULTRON_DSH_HOME"
+CODEX_BIN_ENV = "ULTRON_CODEX_BIN"
+TURN_WORKERS_DIRNAME = "turn_workers"
 OPENCODE_URL_ENV = "ULTRON_OPENCODE_URL"
 DEFAULT_OPENCODE_URL = "http://127.0.0.1:4096"
 OPENCODE_SERVER_USER_ENV = "OPENCODE_SERVER_USERNAME"
@@ -228,6 +276,105 @@ def resolve_antigravity_model(model: str) -> Optional[str]:
         return None
     mapped = ANTIGRAVITY_MODEL_FOR_TIER.get(model, model)
     return None if mapped == "inherit" else mapped
+
+
+def resolve_pi_model(model: str) -> Optional[str]:
+    """Resolve a normalized ULTRON model string for Pi (`pi --model <pattern>`).
+
+    - 'inherit' returns None (omit --model so Pi uses its configured default).
+    - Generic tiers ('small', 'medium', 'large') resolve via ULTRON_PI_MODEL_<TIER> env var;
+      if unset, fail loud so multi-provider models are never silently guessed.
+    - Explicit models (e.g. 'anthropic/claude-sonnet-4-5:high', 'sonnet:medium') pass through verbatim.
+    """
+    cleaned = normalize_model(model)
+    if cleaned == "inherit":
+        return None
+    if cleaned in MODEL_TIERS:
+        env_var = PI_MODEL_TIER_ENVS[cleaned]
+        override = os.environ.get(env_var, "").strip()
+        if not override:
+            raise ValueError(
+                f"Pi has no built-in default for tier '{cleaned}'. "
+                f"Set an explicit model pattern (e.g. 'anthropic/claude-sonnet-4-5:high' or 'sonnet:medium') "
+                f"via --model / 'core.py set-model', use 'inherit', or export {env_var}=<model>."
+            )
+        override_clean = normalize_model(override, source=env_var)
+        if override_clean == "inherit":
+            return None
+        if override_clean in MODEL_TIERS:
+            raise ValueError(
+                f"{env_var}='{override}' cannot point to another generic tier; use an explicit model or 'inherit'."
+            )
+        return override_clean
+    return cleaned
+
+
+def resolve_dsh_model(model: str) -> Optional[Tuple[Optional[str], str]]:
+    """Resolve a normalized ULTRON model string for DeepSeekHarness (`--patch` model override).
+
+    Returns None for 'inherit', or (provider_or_none, model_id) for explicit overrides.
+    """
+    cleaned = normalize_model(model)
+    if cleaned == "inherit":
+        return None
+    if cleaned in MODEL_TIERS:
+        env_var = DSH_MODEL_TIER_ENVS[cleaned]
+        override = os.environ.get(env_var, "").strip()
+        if override:
+            override_clean = normalize_model(override, source=env_var)
+            if override_clean == "inherit":
+                return None
+            if override_clean in MODEL_TIERS:
+                raise ValueError(
+                    f"{env_var}='{override}' cannot point to another generic tier; use an explicit model or 'inherit'."
+                )
+            cleaned = override_clean
+        else:
+            mapped = DSH_MODEL_FOR_TIER[cleaned]
+            if mapped == "inherit":
+                return None
+            cleaned = mapped
+    if "/" in cleaned:
+        provider_id, model_id = cleaned.split("/", 1)
+        if not provider_id or not model_id:
+            raise ValueError(
+                f"DeepSeekHarness model '{cleaned}' must have non-empty provider and model IDs when using '/'."
+            )
+        return provider_id, model_id
+    return None, cleaned
+
+
+def resolve_codex_model(model: str) -> Optional[Tuple[str, Optional[str]]]:
+    """Resolve a normalized ULTRON model string for OpenAI Codex CLI (`-m <model>` + optional reasoning effort).
+
+    Supports optional ':<effort>' suffix where effort in {'low', 'medium', 'high', 'xhigh'}.
+    Returns None for 'inherit', or (model_id, reasoning_effort_or_none).
+    """
+    cleaned = normalize_model(model)
+    if cleaned == "inherit":
+        return None
+    if cleaned in MODEL_TIERS:
+        env_var = CODEX_MODEL_TIER_ENVS[cleaned]
+        override = os.environ.get(env_var, "").strip()
+        if override:
+            override_clean = normalize_model(override, source=env_var)
+            if override_clean == "inherit":
+                return None
+            if override_clean in MODEL_TIERS:
+                raise ValueError(
+                    f"{env_var}='{override}' cannot point to another generic tier; use an explicit model or 'inherit'."
+                )
+            cleaned = override_clean
+        else:
+            mapped = CODEX_MODEL_FOR_TIER[cleaned]
+            if mapped == "inherit":
+                return None
+            cleaned = mapped
+    if ":" in cleaned:
+        base, suffix = cleaned.rsplit(":", 1)
+        if suffix in CODEX_REASONING_EFFORTS and base:
+            return base, suffix
+    return cleaned, None
 
 
 def swarm_name_for(agent_id: str) -> str:
@@ -1396,7 +1543,776 @@ class OpenCodeAdapter(HarnessAdapter):
         }
 
 
-HARNESS_ADAPTERS = {a.name: a for a in (AntigravityAdapter(), ClaudeCodeAdapter(), OpenCodeAdapter())}
+_ACTIVE_RUNTIME_DIR: Optional[Path] = None
+
+
+@contextmanager
+def _with_runtime_dir(runtime_dir: Path) -> Iterator[None]:
+    """Bind the active UltronCore runtime_dir for QueuedTurnAdapter operations."""
+    global _ACTIVE_RUNTIME_DIR
+    prev = _ACTIVE_RUNTIME_DIR
+    _ACTIVE_RUNTIME_DIR = runtime_dir
+    try:
+        yield
+    finally:
+        _ACTIVE_RUNTIME_DIR = prev
+
+
+def _atomic_write_json(path: Path, payload: Mapping[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.parent / f".{path.name}.tmp.{os.getpid()}.{os.urandom(3).hex()}"
+    tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _extract_json_session_id(line: str, keys: Sequence[str]) -> str:
+    """Extract an external session/thread ID from a JSONL stdout event line."""
+    text = line.strip()
+    if not text.startswith("{"):
+        return ""
+    try:
+        obj = json.loads(text)
+    except ValueError:
+        return ""
+    if not isinstance(obj, dict):
+        return ""
+    for k in keys:
+        val = obj.get(k)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    for nested_key in ("session", "thread", "data", "payload", "event"):
+        nested = obj.get(nested_key)
+        if isinstance(nested, dict):
+            for k in (*keys, "id"):
+                val = nested.get(k)
+                if isinstance(val, str) and val.strip():
+                    return val.strip()
+    return ""
+
+
+def _pid_is_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def drain_turn_worker(worker_dir: Path) -> int:
+    """Serialize and execute queued headless turns for a turn-based harness role.
+
+    Holds an exclusive non-blocking flock on <worker_dir>/worker.lock so concurrent
+    doorbells never race on the same persistent session. Exits cleanly when idle.
+    """
+    worker_dir = worker_dir.resolve()
+    lock_path = worker_dir / "worker.lock"
+    pid_path = worker_dir / "worker.pid"
+    meta_path = worker_dir / "meta.json"
+    queue_dir = worker_dir / "queue"
+    log_path = worker_dir / "turns.log"
+
+    if not meta_path.is_file():
+        return 0
+    worker_dir.mkdir(parents=True, exist_ok=True)
+    queue_dir.mkdir(parents=True, exist_ok=True)
+
+    lock_fd = open(lock_path, "a+", encoding="utf-8")
+    try:
+        if fcntl is not None:
+            try:
+                fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return 0
+        pid_path.write_text(f"{os.getpid()}\n", encoding="utf-8")
+
+        while True:
+            if not meta_path.is_file():
+                break
+            items = sorted(p for p in queue_dir.glob("*.json") if p.is_file())
+            if not items:
+                break
+            item_path = items[0]
+            try:
+                item = json.loads(item_path.read_text(encoding="utf-8"))
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                item_path.unlink(missing_ok=True)
+                continue
+
+            prompt = str(item.get("prompt", ""))
+            is_boot = not bool(meta.get("boot_done"))
+            needs_ext = bool(meta.get("needs_external_session_id"))
+            ext_id = str(meta.get("external_session_id") or "")
+            keys = tuple(meta.get("session_id_keys") or ())
+
+            if is_boot:
+                cmd = [*meta["boot_cmd"], prompt]
+            else:
+                if needs_ext and not ext_id:
+                    with open(log_path, "a", encoding="utf-8") as logf:
+                        logf.write(
+                            f"[{now_iso()}] ERROR: cannot resume turn; no external session ID captured during boot.\n"
+                        )
+                    item_path.unlink(missing_ok=True)
+                    continue
+                cmd = [
+                    str(arg).replace("{{SESSION_ID}}", ext_id)
+                    for arg in meta["resume_cmd"]
+                ] + [prompt]
+
+            env = {
+                k: v
+                for k, v in os.environ.items()
+                if not k.startswith("ANTIGRAVITY_")
+                and k not in ("CLAUDE_CODE_SESSION_ID", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", ROLE_ID_ENV)
+            }
+            env.update(meta.get("env_overrides") or {})
+
+            with open(log_path, "a", encoding="utf-8") as logf:
+                logf.write(f"[{now_iso()}] RUN ({'boot' if is_boot else 'resume'}): {cmd[:-1]} <prompt:{len(prompt)}c>\n")
+                logf.flush()
+                proc = subprocess.Popen(
+                    cmd,
+                    cwd=meta["cwd"],
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                )
+                assert proc.stdout is not None
+                for line in proc.stdout:
+                    logf.write(line)
+                    logf.flush()
+                    if needs_ext and not ext_id and keys:
+                        found = _extract_json_session_id(line, keys)
+                        if found:
+                            ext_id = found
+                            meta["external_session_id"] = ext_id
+                            if meta_path.is_file():
+                                _atomic_write_json(meta_path, meta)
+                rc = proc.wait()
+                logf.write(f"[{now_iso()}] EXIT: {rc}\n")
+                logf.flush()
+
+            if is_boot and (rc == 0 or (needs_ext and ext_id) or not needs_ext):
+                meta["boot_done"] = True
+                if ext_id:
+                    meta["external_session_id"] = ext_id
+                if meta_path.is_file():
+                    _atomic_write_json(meta_path, meta)
+            item_path.unlink(missing_ok=True)
+    finally:
+        pid_path.unlink(missing_ok=True)
+        if fcntl is not None:
+            try:
+                fcntl.flock(lock_fd.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+        lock_fd.close()
+    return 0
+
+
+class QueuedTurnAdapter(HarnessAdapter):
+    """Base adapter for CLI harnesses that use persistent on-disk sessions + one-shot headless turns.
+
+    Powers Pi (`pi`), DeepSeekHarness (`dsh`), and OpenAI Codex CLI (`codex`).
+    Each role gets an isolated worker directory under <runtime_dir>/turn_workers/<session_id>/
+    drained sequentially by a detached `core.py _drain-turn` worker under an exclusive flock.
+    """
+
+    launches_from_cli = True
+    bin_env: str = ""
+    default_bin: str = ""
+    needs_external_session_id: bool = False
+    session_id_keys: Tuple[str, ...] = ()
+
+    def core_cmd(self, core: "UltronCore") -> str:
+        return f'python3 "{core.repo_root / "ultron" / "core" / "core.py"}"'
+
+    def binary_path(self) -> str:
+        override = os.environ.get(self.bin_env, "").strip()
+        if override:
+            return override
+        found = shutil.which(self.default_bin)
+        if not found:
+            raise RuntimeError(
+                f"'{self.default_bin}' binary not found on PATH. Install {self.name} or set {self.bin_env}."
+            )
+        return found
+
+    def _runtime_dir(self, core: Optional["UltronCore"] = None) -> Path:
+        if core is not None:
+            return core.runtime_dir
+        if _ACTIVE_RUNTIME_DIR is not None:
+            return _ACTIVE_RUNTIME_DIR
+        return Path(os.environ.get("ULTRON_RUNTIME_DIR") or (CORE_DIR / ".runtime")).resolve()
+
+    def _worker_dir(self, sid: str, core: Optional["UltronCore"] = None) -> Path:
+        return self._runtime_dir(core) / TURN_WORKERS_DIRNAME / sid
+
+    def doorbell_address(self, ctx: Mapping[str, Any]) -> str:
+        return "session ID bound by activate-team (turn-based queue)"
+
+    def doorbell_call(self) -> str:
+        return (
+            f"run `python3 <ultron_root>/ultron/core/core.py doorbell <target_agent_id> "
+            f'"Doorbell: Posted on Thread <thread_id> (\'Title\')..." --from <your_agent_id>`'
+        )
+
+    def doorbell_call_for(self, core: "UltronCore", ctx: Mapping[str, Any]) -> str:
+        return (
+            f"run `{self.core_cmd(core)} doorbell <target_agent_id> "
+            f'"Doorbell: Posted on Thread <thread_id> (\'Title\')..." --from {ctx["agent_id"]}`'
+        )
+
+    def role_paths(self, core: "UltronCore", ctx: Mapping[str, Any]) -> Tuple[str, str, str]:
+        role_dir = str(ctx["role_dir"].resolve())
+        workspace = ctx["target_repo_abs"] or str(core.repo_root)
+        return role_dir, workspace, workspace
+
+    def target_repo_summary(self, core: "UltronCore", ctx: Mapping[str, Any]) -> str:
+        if ctx["target_repo_abs"]:
+            return (
+                f"- **Target Repository (Product Codebase):** `{ctx['target_repo_abs']}` — "
+                f"your working directory (`cwd`) for code edits, builds, and tests. "
+                f"ULTRON HQ (`{core.repo_root}`) holds the Hive registry and message board; "
+                f"always invoke `{self.core_cmd(core)}` for board operations."
+            )
+        return (
+            f"- **Target Repository:** `{core.repo_root}` (ULTRON HQ itself — "
+            f"product code and board share the same repository)."
+        )
+
+    def charters_block(self, ctx: Mapping[str, Any]) -> str:
+        return (
+            f"\n---\n\n## Inherited Team & Ancestor Charters\n{ctx['inherited_charters']}\n\n---\n\n"
+            f"## Role Charter (`{ctx['role']['role_path']}/AGENTS.md`)\n{without_role_context_import(ctx['role_charter'])}"
+        )
+
+    def _validate_spec_model(self, sp: Mapping[str, Any]) -> None:
+        raise NotImplementedError
+
+    def _prepare_worker_config(
+        self, core: "UltronCore", sp: Mapping[str, Any], worker_dir: Path, sid: str
+    ) -> Dict[str, Any]:
+        raise NotImplementedError
+
+    def _model_display(self, sp: Mapping[str, Any]) -> str:
+        return str(sp.get("resolved_model_display") or sp.get("model") or "inherit")
+
+    def preflight_spawn(self, team: Mapping[str, Any], specs: List[Dict[str, Any]]) -> None:
+        self.binary_path()
+        for sp in specs:
+            self._validate_spec_model(sp)
+
+    @staticmethod
+    def _enqueue_prompt(worker_dir: Path, prompt: str) -> Path:
+        queue_dir = worker_dir / "queue"
+        queue_dir.mkdir(parents=True, exist_ok=True)
+        fname = f"{time.time_ns():020d}-{os.urandom(3).hex()}.json"
+        dest = queue_dir / fname
+        _atomic_write_json(dest, {"prompt": prompt, "queued_at": now_iso()})
+        return dest
+
+    @staticmethod
+    def _spawn_worker(worker_dir: Path) -> None:
+        proc = subprocess.Popen(
+            [sys.executable, str(Path(__file__).resolve()), "_drain-turn", str(worker_dir)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        # Intentionally detached background worker; suppress Popen.__del__ ResourceWarning.
+        proc.returncode = 0
+
+    def _stop_worker(self, sid: str, core: Optional["UltronCore"] = None) -> Optional[str]:
+        worker_dir = self._worker_dir(sid, core)
+        if not worker_dir.exists():
+            return None
+        queue_dir = worker_dir / "queue"
+        if queue_dir.is_dir():
+            for qf in queue_dir.glob("*.json"):
+                qf.unlink(missing_ok=True)
+        pid_path = worker_dir / "worker.pid"
+        if pid_path.is_file():
+            try:
+                pid = int(pid_path.read_text(encoding="utf-8").strip())
+                if _pid_is_alive(pid):
+                    try:
+                        os.killpg(pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
+                    except PermissionError:
+                        os.kill(pid, signal.SIGTERM)
+            except (OSError, ValueError):
+                pass
+        shutil.rmtree(worker_dir, ignore_errors=True)
+        return None
+
+    def launch_roles(
+        self, core: "UltronCore", team: Mapping[str, Any], specs: List[Dict[str, Any]]
+    ) -> Tuple[Dict[str, str], Dict[str, str], List[Dict[str, Any]]]:
+        self.preflight_spawn(team, specs)
+        addresses: Dict[str, str] = {}
+        session_ids: Dict[str, str] = {}
+        summaries: List[Dict[str, Any]] = []
+        try:
+            for sp in specs:
+                role_context_path = Path(sp["role_context_path"])
+                role_context_path.parent.mkdir(parents=True, exist_ok=True)
+                role_context_path.write_text(sp["role_context"], encoding="utf-8")
+
+                sid = f"{self.name}-{sp['team_slug']}-{sp['role']}-{os.urandom(4).hex()}"
+                worker_dir = self._worker_dir(sid, core)
+                worker_dir.mkdir(parents=True, exist_ok=True)
+                meta = self._prepare_worker_config(core, sp, worker_dir, sid)
+                _atomic_write_json(worker_dir / "meta.json", meta)
+                self._enqueue_prompt(worker_dir, sp["initial_prompt"])
+                self._spawn_worker(worker_dir)
+
+                addresses[sp["role"]] = sid
+                session_ids[sp["role"]] = sid
+                summaries.append({
+                    "agent_id": sp["agent_id"],
+                    "role": sp["role"],
+                    "harness": self.name,
+                    "session_id": sid,
+                    "model": self._model_display(sp),
+                })
+        except Exception:
+            self.rollback_roles(session_ids)
+            raise
+        return addresses, session_ids, summaries
+
+    def spawn(self, core: "UltronCore", team: Mapping[str, Any], specs: List[Dict[str, Any]]) -> Dict[str, Any]:
+        addresses, session_ids, summaries = self.launch_roles(core, team, specs)
+        core.activate_team(
+            team["slug"],
+            addresses,
+            harness=self.name,
+            session_ids=session_ids,
+        )
+        return {
+            "harness": self.name,
+            "team_slug": team["slug"],
+            "status": "active",
+            "sessions": summaries,
+            "next_steps": [],
+        }
+
+    def rollback_roles(self, session_ids: Mapping[str, str]) -> Dict[str, str]:
+        return {role: err for role, sid in session_ids.items() if (err := self._stop_worker(sid))}
+
+    def stop_roles(
+        self, agents_to_kill: List[Mapping[str, Any]], sessions: Mapping[str, Any]
+    ) -> Tuple[Dict[str, str], List[str]]:
+        stop_failures: Dict[str, str] = {}
+        missing_session_ids: List[str] = []
+        for agent in agents_to_kill:
+            aid = agent["agent_id"]
+            entry = sessions["agents"].get(aid, {})
+            sid = str(entry.get("session_id") or entry.get("conversation_id") or "")
+            if not sid:
+                missing_session_ids.append(aid)
+                continue
+            err = self._stop_worker(sid)
+            if err:
+                stop_failures[aid] = err
+        return stop_failures, missing_session_ids
+
+    def stop(
+        self, core: "UltronCore", plan: Dict[str, Any], sessions: Mapping[str, Any], cascade: bool
+    ) -> Dict[str, Any]:
+        with _with_runtime_dir(core.runtime_dir):
+            stop_failures, missing_session_ids = self.stop_roles(plan["agents_to_kill"], sessions)
+        if not stop_failures:
+            core.disable_team(plan["team_slug"], cascade=cascade)
+        return {
+            **plan,
+            "harness": self.name,
+            "status": "disabled" if not stop_failures else "partial_stop",
+            "stop_failures": stop_failures,
+            "missing_session_ids": missing_session_ids,
+            "next_steps": [],
+        }
+
+    def probe(self, agents: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
+        results: Dict[str, Dict[str, str]] = {}
+        for aid, entry in sorted(agents.items()):
+            sid = str(entry.get("session_id") or entry.get("conversation_id") or "")
+            if not sid:
+                results[aid] = {"state": "unknown", "detail": "no session id recorded"}
+                continue
+            worker_dir = self._worker_dir(sid)
+            meta_path = worker_dir / "meta.json"
+            if not meta_path.is_file():
+                results[aid] = {"state": "gone", "detail": f"turn worker state not found for {sid}"}
+                continue
+            pid_path = worker_dir / "worker.pid"
+            working = False
+            if pid_path.is_file():
+                try:
+                    pid = int(pid_path.read_text(encoding="utf-8").strip())
+                    working = _pid_is_alive(pid)
+                except (OSError, ValueError):
+                    working = False
+            results[aid] = {"state": "alive", "detail": "working" if working else "idle (turn-based)"}
+        return {"harness": self.name, "agents": results, "next_steps": []}
+
+    def shell_doorbell(self, address: str, text: str) -> None:
+        worker_dir = self._worker_dir(address)
+        if not (worker_dir / "meta.json").is_file():
+            raise RuntimeError(
+                f"{self.name} session '{address}' not found in '{worker_dir.parent}'. "
+                f"The role may have been stopped."
+            )
+        self._enqueue_prompt(worker_dir, text)
+        self._spawn_worker(worker_dir)
+
+
+class PiAdapter(QueuedTurnAdapter):
+    """Adapter for Pi coding agent (`pi.dev`, `@earendil-works/pi-coding-agent`)."""
+
+    name = "pi"
+    tools = HARNESS_TOOLS["pi"]
+    model_for_tier = PI_MODEL_TIER_ENVS
+    bin_env = PI_BIN_ENV
+    default_bin = "pi"
+    needs_external_session_id = False
+
+    def _validate_spec_model(self, sp: Mapping[str, Any]) -> None:
+        resolve_pi_model(sp["model"])
+
+    def build_spec(self, core: "UltronCore", ctx: Mapping[str, Any]) -> Dict[str, Any]:
+        r, team = ctx["role"], ctx["team"]
+        role_dir = ctx["role_dir"].resolve()
+        role_context = self.render_role_context(core, ctx)
+        role_context_path = str(role_dir / ROLE_CONTEXT_FILENAME)
+        tools_allowlist = "read,bash,grep,find,ls" if ctx["read_only"] else ""
+        resolved_display = r["model"]
+        try:
+            resolved = resolve_pi_model(r["model"])
+            resolved_display = resolved or "inherit"
+        except ValueError:
+            pass
+        boot_prompt = (
+            f"You are online as `{ctx['agent_id']}` ({r['title']}) on team `{ctx['team_slug']}`.\n"
+            f"Your full role charter and ULTRON operating rules are appended to your system prompt "
+            f"(and saved at `{role_context_path}`).\n"
+            f"Run your startup hydration commands (`{self.core_cmd(core)} list --as {ctx['agent_id']} --visibility personal|team|global` "
+            f"and `{self.core_cmd(core)} directory {ctx['agent_id']}`), report readiness to `{PRIME_ID}` via "
+            f"`{self.core_cmd(core)} doorbell {PRIME_ID} \"...\" --from {ctx['agent_id']}`, then finish your turn."
+            + (f"\n\nMISSION BRIEF:\n{ctx.get('mission_brief')}" if ctx.get("mission_brief") else "")
+        )
+        return {
+            "agent_id": ctx["agent_id"],
+            "team_slug": ctx["team_slug"],
+            "role": r["role"],
+            "read_only_mode": ctx["read_only"],
+            "target_repo": ctx["target_repo"],
+            "target_repo_abs": ctx["target_repo_abs"],
+            "role_dir": str(role_dir),
+            "role_context_path": role_context_path,
+            "model": r["model"],
+            "resolved_model_display": resolved_display,
+            "workspace_mode": team["workspace_mode"],
+            "tools_allowlist": tools_allowlist,
+            "role_context": role_context,
+            "initial_prompt": boot_prompt,
+        }
+
+    def _prepare_worker_config(
+        self, core: "UltronCore", sp: Mapping[str, Any], worker_dir: Path, sid: str
+    ) -> Dict[str, Any]:
+        pi_bin = self.binary_path()
+        resolved_model = resolve_pi_model(sp["model"])
+        pi_sessions_dir = worker_dir / "pi_sessions"
+        pi_sessions_dir.mkdir(parents=True, exist_ok=True)
+
+        common_flags = [
+            "--session-dir", str(pi_sessions_dir),
+            "--mode", "json",
+            "--append-system-prompt", sp["role_context_path"],
+        ]
+        if resolved_model:
+            common_flags += ["--model", resolved_model]
+        if sp.get("tools_allowlist"):
+            common_flags += ["--tools", sp["tools_allowlist"]]
+
+        cwd = sp["target_repo_abs"] or str(core.repo_root)
+        return {
+            "harness": self.name,
+            "agent_id": sp["agent_id"],
+            "session_id": sid,
+            "cwd": cwd,
+            "boot_cmd": [pi_bin, *common_flags, "--"],
+            "resume_cmd": [pi_bin, "--continue", *common_flags, "--"],
+            "needs_external_session_id": False,
+            "external_session_id": "",
+            "session_id_keys": [],
+            "boot_done": False,
+            "env_overrides": {
+                HARNESS_ENV: self.name,
+                ROLE_ID_ENV: sp["agent_id"],
+            },
+        }
+
+
+class DshAdapter(QueuedTurnAdapter):
+    """Adapter for DeepSeek Harness (`dsh`, `@deepseek-ai/dsh` / `deepseek-harness-sdk`)."""
+
+    name = "dsh"
+    tools = HARNESS_TOOLS["dsh"]
+    model_for_tier = DSH_MODEL_FOR_TIER
+    bin_env = DSH_BIN_ENV
+    default_bin = "dsh"
+    needs_external_session_id = True
+    session_id_keys = ("sessionId", "session_id")
+
+    def _validate_spec_model(self, sp: Mapping[str, Any]) -> None:
+        resolve_dsh_model(sp["model"])
+
+    @staticmethod
+    def _dsh_home() -> str:
+        return (
+            os.environ.get(DSH_HOME_ENV, "").strip()
+            or os.environ.get("DSH_HOME", "").strip()
+            or str((Path.home() / ".dsh").resolve())
+        )
+
+    def build_spec(self, core: "UltronCore", ctx: Mapping[str, Any]) -> Dict[str, Any]:
+        r, team = ctx["role"], ctx["team"]
+        role_dir = ctx["role_dir"].resolve()
+        role_context = self.render_role_context(core, ctx)
+        role_context_path = str(role_dir / ROLE_CONTEXT_FILENAME)
+        resolved_display = r["model"]
+        try:
+            resolved = resolve_dsh_model(r["model"])
+            if resolved is None:
+                resolved_display = "inherit"
+            else:
+                prov, mid = resolved
+                resolved_display = f"{prov}/{mid}" if prov else mid
+        except ValueError:
+            pass
+        repo_abs = ctx["target_repo_abs"]
+        ultron_root = str(core.repo_root)
+        if ctx["read_only"] and repo_abs and repo_abs != ultron_root:
+            effective_cwd = ultron_root
+            add_dirs: List[str] = []
+        else:
+            effective_cwd = repo_abs or ultron_root
+            add_dirs = [ultron_root] if (repo_abs and repo_abs != ultron_root) else []
+
+        boot_prompt = (
+            f"You are online as `{ctx['agent_id']}` ({r['title']}) on team `{ctx['team_slug']}`.\n"
+            f"FIRST ACTION: Read `{role_context_path}` completely to load your charter, routing rules, and governance.\n"
+            f"Then run your startup hydration (`{self.core_cmd(core)} list --as {ctx['agent_id']} --visibility personal|team|global` "
+            f"and `{self.core_cmd(core)} directory {ctx['agent_id']}`), report readiness to `{PRIME_ID}` via "
+            f"`{self.core_cmd(core)} doorbell {PRIME_ID} \"...\" --from {ctx['agent_id']}`, then finish your turn."
+            + (f"\n\nMISSION BRIEF:\n{ctx.get('mission_brief')}" if ctx.get("mission_brief") else "")
+        )
+        return {
+            "agent_id": ctx["agent_id"],
+            "team_slug": ctx["team_slug"],
+            "role": r["role"],
+            "read_only_mode": ctx["read_only"],
+            "target_repo": ctx["target_repo"],
+            "target_repo_abs": repo_abs,
+            "role_dir": str(role_dir),
+            "role_context_path": role_context_path,
+            "model": r["model"],
+            "resolved_model_display": resolved_display,
+            "workspace_mode": team["workspace_mode"],
+            "cwd": effective_cwd,
+            "add_dirs": add_dirs,
+            "permission_mode": "workspace-write",
+            "approval_policy": "never",
+            "role_context": role_context,
+            "initial_prompt": boot_prompt,
+        }
+
+    def _prepare_worker_config(
+        self, core: "UltronCore", sp: Mapping[str, Any], worker_dir: Path, sid: str
+    ) -> Dict[str, Any]:
+        dsh_bin = self.binary_path()
+        resolved = resolve_dsh_model(sp["model"])
+        patch_args: List[str] = []
+        if resolved is not None:
+            provider_id, model_id = resolved
+            patch_path = worker_dir / "model.patch.yml"
+            lines = ["- id: agent-default-model", "  config:"]
+            if provider_id:
+                lines.append(f"    provider: {provider_id}")
+            lines.append(f"    model: {model_id}")
+            patch_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            patch_args = ["--patch", str(patch_path)]
+
+        add_dir_args: List[str] = []
+        for d in sp.get("add_dirs") or []:
+            add_dir_args += ["--add-dir", str(d)]
+
+        base_tail = [
+            "--permission-mode", sp.get("permission_mode", "workspace-write"),
+            "--approval-policy", sp.get("approval_policy", "never"),
+            *add_dir_args,
+        ]
+        boot_cmd = [dsh_bin, "--profile", "headless", *patch_args, "--json", *base_tail]
+        resume_cmd = [
+            dsh_bin, "--profile", "headless", *patch_args, "--json",
+            "--session-id", "{{SESSION_ID}}", *base_tail,
+        ]
+        return {
+            "harness": self.name,
+            "agent_id": sp["agent_id"],
+            "session_id": sid,
+            "cwd": sp["cwd"],
+            "boot_cmd": boot_cmd,
+            "resume_cmd": resume_cmd,
+            "needs_external_session_id": True,
+            "external_session_id": "",
+            "session_id_keys": list(self.session_id_keys),
+            "boot_done": False,
+            "env_overrides": {
+                HARNESS_ENV: self.name,
+                ROLE_ID_ENV: sp["agent_id"],
+                "DSH_HOME": self._dsh_home(),
+            },
+        }
+
+
+class CodexAdapter(QueuedTurnAdapter):
+    """Adapter for OpenAI Codex CLI (`@openai/codex`, subscription or API key auth)."""
+
+    name = "codex"
+    tools = HARNESS_TOOLS["codex"]
+    model_for_tier = CODEX_MODEL_FOR_TIER
+    bin_env = CODEX_BIN_ENV
+    default_bin = "codex"
+    needs_external_session_id = True
+    session_id_keys = ("thread_id", "session_id")
+
+    def _validate_spec_model(self, sp: Mapping[str, Any]) -> None:
+        resolve_codex_model(sp["model"])
+
+    def build_spec(self, core: "UltronCore", ctx: Mapping[str, Any]) -> Dict[str, Any]:
+        r, team = ctx["role"], ctx["team"]
+        role_dir = ctx["role_dir"].resolve()
+        role_context = self.render_role_context(core, ctx)
+        role_context_path = str(role_dir / ROLE_CONTEXT_FILENAME)
+        resolved_display = r["model"]
+        try:
+            resolved = resolve_codex_model(r["model"])
+            if resolved is None:
+                resolved_display = "inherit"
+            else:
+                mid, eff = resolved
+                resolved_display = f"{mid}:{eff}" if eff else mid
+        except ValueError:
+            pass
+        repo_abs = ctx["target_repo_abs"]
+        ultron_root = str(core.repo_root)
+        if ctx["read_only"] and repo_abs and repo_abs != ultron_root:
+            effective_cwd = ultron_root
+            add_dirs: List[str] = []
+        else:
+            effective_cwd = repo_abs or ultron_root
+            add_dirs = [ultron_root] if (repo_abs and repo_abs != ultron_root) else []
+
+        boot_prompt = (
+            f"You are online as `{ctx['agent_id']}` ({r['title']}) on team `{ctx['team_slug']}`.\n"
+            f"FIRST ACTION: Read `{role_context_path}` completely to load your charter, routing rules, and governance.\n"
+            f"Then run your startup hydration (`{self.core_cmd(core)} list --as {ctx['agent_id']} --visibility personal|team|global` "
+            f"and `{self.core_cmd(core)} directory {ctx['agent_id']}`), report readiness to `{PRIME_ID}` via "
+            f"`{self.core_cmd(core)} doorbell {PRIME_ID} \"...\" --from {ctx['agent_id']}`, then finish your turn."
+            + (f"\n\nMISSION BRIEF:\n{ctx.get('mission_brief')}" if ctx.get("mission_brief") else "")
+        )
+        return {
+            "agent_id": ctx["agent_id"],
+            "team_slug": ctx["team_slug"],
+            "role": r["role"],
+            "read_only_mode": ctx["read_only"],
+            "target_repo": ctx["target_repo"],
+            "target_repo_abs": repo_abs,
+            "role_dir": str(role_dir),
+            "role_context_path": role_context_path,
+            "model": r["model"],
+            "resolved_model_display": resolved_display,
+            "workspace_mode": team["workspace_mode"],
+            "cwd": effective_cwd,
+            "add_dirs": add_dirs,
+            "sandbox_mode": "workspace-write",
+            "role_context": role_context,
+            "initial_prompt": boot_prompt,
+        }
+
+    def _prepare_worker_config(
+        self, core: "UltronCore", sp: Mapping[str, Any], worker_dir: Path, sid: str
+    ) -> Dict[str, Any]:
+        codex_bin = self.binary_path()
+        resolved = resolve_codex_model(sp["model"])
+        model_args: List[str] = []
+        if resolved is not None:
+            model_id, effort = resolved
+            model_args += ["-m", model_id]
+            if effort:
+                model_args += ["-c", f'model_reasoning_effort="{effort}"']
+
+        add_dir_args: List[str] = []
+        for d in sp.get("add_dirs") or []:
+            add_dir_args += ["--add-dir", str(d)]
+
+        boot_cmd = [
+            codex_bin, "exec", "--json",
+            "-C", sp["cwd"],
+            "-s", sp.get("sandbox_mode", "workspace-write"),
+            *add_dir_args,
+            *model_args,
+            "-c", 'approval_policy="never"',
+            "--skip-git-repo-check",
+        ]
+        resume_cmd = [
+            codex_bin, "exec", "--json",
+            *model_args,
+            "-c", 'approval_policy="never"',
+            "--skip-git-repo-check",
+            "resume", "{{SESSION_ID}}",
+        ]
+        return {
+            "harness": self.name,
+            "agent_id": sp["agent_id"],
+            "session_id": sid,
+            "cwd": sp["cwd"],
+            "boot_cmd": boot_cmd,
+            "resume_cmd": resume_cmd,
+            "needs_external_session_id": True,
+            "external_session_id": "",
+            "session_id_keys": list(self.session_id_keys),
+            "boot_done": False,
+            "env_overrides": {
+                HARNESS_ENV: self.name,
+                ROLE_ID_ENV: sp["agent_id"],
+            },
+        }
+
+
+HARNESS_ADAPTERS = {
+    a.name: a
+    for a in (
+        AntigravityAdapter(),
+        ClaudeCodeAdapter(),
+        OpenCodeAdapter(),
+        PiAdapter(),
+        DshAdapter(),
+        CodexAdapter(),
+    )
+}
 
 
 def resolve_harness(explicit: Optional[str] = None, core: Optional["UltronCore"] = None) -> str:
@@ -1407,6 +2323,12 @@ def resolve_harness(explicit: Optional[str] = None, core: Optional["UltronCore"]
         chosen = "claude-code"
     if not chosen and any(os.environ.get(v) for v in OPENCODE_ENV_MARKERS):
         chosen = "opencode"
+    if not chosen and any(os.environ.get(v) for v in PI_ENV_MARKERS):
+        chosen = "pi"
+    if not chosen and any(os.environ.get(v) for v in DSH_ENV_MARKERS):
+        chosen = "dsh"
+    if not chosen and any(os.environ.get(v) for v in CODEX_ENV_MARKERS):
+        chosen = "codex"
     if not chosen and core is not None:
         chosen = core.get_prime_harness()
     if not chosen:
@@ -3592,21 +4514,23 @@ class UltronCore:
         all_sessions: List[Dict[str, Any]] = []
         launched_by_harness: Dict[str, Dict[str, str]] = {}
         try:
-            for h_name in ordered_harnesses:
-                h_adapter = harness_adapter(h_name)
-                addrs, sids, summaries = h_adapter.launch_roles(self, team, groups[h_name])
-                launched_by_harness[h_name] = sids
-                all_addresses.update(addrs)
-                all_session_ids.update(sids)
-                for r_slug in addrs:
-                    all_role_harnesses[r_slug] = h_name
-                all_sessions.extend(summaries)
+            with _with_runtime_dir(self.runtime_dir):
+                for h_name in ordered_harnesses:
+                    h_adapter = harness_adapter(h_name)
+                    addrs, sids, summaries = h_adapter.launch_roles(self, team, groups[h_name])
+                    launched_by_harness[h_name] = sids
+                    all_addresses.update(addrs)
+                    all_session_ids.update(sids)
+                    for r_slug in addrs:
+                        all_role_harnesses[r_slug] = h_name
+                    all_sessions.extend(summaries)
         except Exception as exc:
             cleanup_errors: Dict[str, Dict[str, str]] = {}
-            for h_name, sids in launched_by_harness.items():
-                errs = harness_adapter(h_name).rollback_roles(sids)
-                if errs:
-                    cleanup_errors[h_name] = errs
+            with _with_runtime_dir(self.runtime_dir):
+                for h_name, sids in launched_by_harness.items():
+                    errs = harness_adapter(h_name).rollback_roles(sids)
+                    if errs:
+                        cleanup_errors[h_name] = errs
             raise RuntimeError(
                 f"Launching mixed-harness team '{clean_team}' failed: {exc}. "
                 f"Rolled back harnesses {sorted(launched_by_harness)}"
@@ -3652,10 +4576,11 @@ class UltronCore:
 
         stop_failures: Dict[str, str] = {}
         missing_session_ids: List[str] = []
-        for h_name, grp_agents in sorted(groups.items()):
-            errs, missing = harness_adapter(h_name).stop_roles(grp_agents, sessions)
-            stop_failures.update(errs)
-            missing_session_ids.extend(missing)
+        with _with_runtime_dir(self.runtime_dir):
+            for h_name, grp_agents in sorted(groups.items()):
+                errs, missing = harness_adapter(h_name).stop_roles(grp_agents, sessions)
+                stop_failures.update(errs)
+                missing_session_ids.extend(missing)
         if not stop_failures:
             self.disable_team(clean_team, cascade=cascade)
         return {
@@ -3687,10 +4612,11 @@ class UltronCore:
         for aid, entry in agents.items():
             groups.setdefault(str(entry.get("harness", "")) or fallback, {})[aid] = entry
         merged: Dict[str, Any] = {"harnesses": sorted(groups), "agents": {}, "next_steps": []}
-        for name, group in sorted(groups.items()):
-            res = harness_adapter(name).probe(group)
-            merged["agents"].update(res["agents"])
-            merged["next_steps"] += res["next_steps"]
+        with _with_runtime_dir(self.runtime_dir):
+            for name, group in sorted(groups.items()):
+                res = harness_adapter(name).probe(group)
+                merged["agents"].update(res["agents"])
+                merged["next_steps"] += res["next_steps"]
         for aid, a_res in merged["agents"].items():
             t_slug = aid.split("/")[0] if "/" in aid else None
             t_obj = teams_by_slug.get(t_slug) if t_slug else None
@@ -3709,7 +4635,8 @@ class UltronCore:
         if not name:
             raise ValueError(f"No harness recorded for '{target['agent_id']}'.")
         text = f"Doorbell from {normalize_agent_id(sender)}: {message}" if sender else message
-        harness_adapter(name).shell_doorbell(target["conversation_id"], text)
+        with _with_runtime_dir(self.runtime_dir):
+            harness_adapter(name).shell_doorbell(target["conversation_id"], text)
         return {"agent_id": target["agent_id"], "harness": name, "address": target["conversation_id"]}
 
     def get_prime_harness(self) -> str:
@@ -6069,6 +6996,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_ui.add_argument("--port", type=int, default=8420, help="HTTP port (default: 8420)")
     p_ui.add_argument("--no-open", action="store_true", help="Do not open default browser automatically")
 
+    # Internal detached turn-queue drainer (for pi / dsh / codex turn-based harnesses)
+    p_dt = sub.add_parser("_drain-turn", help=argparse.SUPPRESS)
+    p_dt.add_argument("worker_dir", help="Path to turn worker directory")
+
     return parser
 
 
@@ -6077,6 +7008,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
     args.root = getattr(args, "root", args._global_root)
     args.json = bool(getattr(args, "json", args._global_json))
+
+    if args.command == "_drain-turn":
+        return drain_turn_worker(Path(args.worker_dir))
 
     try:
         core = UltronCore(repo_root=args.root)

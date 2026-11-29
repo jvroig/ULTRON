@@ -33,6 +33,9 @@ from ultron.core.core import (  # noqa: E402
     main as ultron_main,
     normalize_model,
     normalize_project_subpath,
+    resolve_codex_model,
+    resolve_dsh_model,
+    resolve_pi_model,
     resolve_antigravity_model,
     resolve_opencode_model,
     swarm_name_for,
@@ -1981,7 +1984,7 @@ class ClaudeCodeLifecycleTestCase(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(self.core.get_team("web")["harness"], "antigravity")
         with self.assertRaisesRegex(ValueError, "Unknown harness"):
-            self.core.set_team_harness("web", "codex")
+            self.core.set_team_harness("web", "bogus-harness")
 
     def test_set_harness_refuses_an_active_team(self) -> None:
         self.core.spawn_team("api")
@@ -3134,6 +3137,254 @@ class OpenCodeLifecycleTestCase(unittest.TestCase):
             self.assertGreaterEqual(claude_stops_after - claude_stops_before, 2)
             self.assertEqual(self.state["sessions"], {})
             self.assertEqual(self.core.get_team("xcom-mix")["status"], "disabled")
+
+
+class QueuedTurnHarnessesTestCase(unittest.TestCase):
+    """End-to-end QA tests for Pi, DeepSeekHarness (dsh), and OpenAI Codex CLI adapters."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.core = UltronCore(repo_root=self.root)
+        self.target_repo = self.root / "ext-app"
+        self.target_repo.mkdir(parents=True, exist_ok=True)
+
+    def _make_fake_cli(self, name: str, log_path: Path, emit_json: str = "") -> Path:
+        script = self.root / f"fake_{name}.py"
+        script.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            f"log_path = {str(log_path)!r}\n"
+            "rec = {\n"
+            "    'args': sys.argv[1:],\n"
+            "    'cwd': os.getcwd(),\n"
+            "    'harness': os.environ.get('ULTRON_HARNESS', ''),\n"
+            "    'agent_id': os.environ.get('ULTRON_AGENT_ID', ''),\n"
+            "    'dsh_home': os.environ.get('DSH_HOME', ''),\n"
+            "}\n"
+            "with open(log_path, 'a', encoding='utf-8') as f:\n"
+            "    f.write(json.dumps(rec) + '\\n')\n"
+            + (f"print({emit_json!r}, flush=True)\n" if emit_json else "")
+            + "sys.exit(0)\n",
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
+        return script
+
+    def _wait_for_log_count(self, log_path: Path, expected: int, timeout: float = 8.0) -> list[dict]:
+        import time
+
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if log_path.is_file():
+                lines = [l for l in log_path.read_text(encoding="utf-8").splitlines() if l.strip()]
+                if len(lines) >= expected:
+                    return [json.loads(l) for l in lines]
+            time.sleep(0.05)
+        actual = log_path.read_text(encoding="utf-8").splitlines() if log_path.is_file() else []
+        self.fail(f"Timed out waiting for {expected} entries in {log_path}; got {len(actual)}: {actual}")
+
+    def test_model_resolvers_for_pi_dsh_and_codex(self) -> None:
+        # Pi: inherit -> None; tier without env fails loud; tier with env resolves; explicit passes through
+        self.assertIsNone(resolve_pi_model("inherit"))
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("ULTRON_PI_MODEL_SMALL", None)
+            with self.assertRaisesRegex(ValueError, "ULTRON_PI_MODEL_SMALL"):
+                resolve_pi_model("small")
+        with mock.patch.dict(os.environ, {"ULTRON_PI_MODEL_SMALL": "anthropic/claude-haiku-4-5:low"}):
+            self.assertEqual(resolve_pi_model("small"), "anthropic/claude-haiku-4-5:low")
+        self.assertEqual(resolve_pi_model("anthropic/claude-sonnet-4-5:high"), "anthropic/claude-sonnet-4-5:high")
+
+        # DSH: inherit -> None; tier defaults; provider/model split
+        self.assertIsNone(resolve_dsh_model("inherit"))
+        self.assertEqual(resolve_dsh_model("small"), (None, "deepseek-flash"))
+        self.assertIsNone(resolve_dsh_model("medium"))
+        self.assertEqual(resolve_dsh_model("large"), (None, "deepseek-reasoner"))
+        self.assertEqual(resolve_dsh_model("openai/gpt-5"), ("openai", "gpt-5"))
+
+        # Codex: inherit -> None; tier defaults; model:effort split
+        self.assertIsNone(resolve_codex_model("inherit"))
+        self.assertEqual(resolve_codex_model("small"), ("gpt-5.1-codex-mini", None))
+        self.assertIsNone(resolve_codex_model("medium"))
+        self.assertEqual(resolve_codex_model("large"), ("gpt-5.2-codex", None))
+        self.assertEqual(resolve_codex_model("gpt-5.2-codex:high"), ("gpt-5.2-codex", "high"))
+
+    def test_pi_full_lifecycle_and_serialized_doorbells(self) -> None:
+        log_path = self.root / "pi.log"
+        fake_pi = self._make_fake_cli("pi", log_path, emit_json='{"type":"agent_end"}')
+        with mock.patch.dict(os.environ, {"ULTRON_PI_BIN": str(fake_pi)}):
+            self.core.register_prime("prime-1", harness="antigravity")
+            self.core.create_team(
+                slug="pi-pod",
+                blueprint="coding-light",
+                mission="Pi test pod",
+                default_model="anthropic/claude-sonnet-4-5:medium",
+                harness="pi",
+                target_repo=str(self.target_repo),
+            )
+            self.core.add_role("pi-pod", role="auditor", title="Auditor", responsibilities="Read-only audit", write_tools=False)
+            specs = {s["role"]: s for s in self.core.render_spawn("pi-pod")}
+            self.assertEqual(specs["auditor"]["tools_allowlist"], "read,bash,grep,find,ls")
+            self.assertEqual(specs["dev"]["tools_allowlist"], "")
+
+            spawned = self.core.spawn_team("pi-pod", mission_brief="Verify Pi")
+            self.assertEqual(spawned["harness"], "pi")
+            self.assertEqual(spawned["status"], "active")
+            self.assertEqual(len(spawned["sessions"]), 5)
+
+            # Wait for all 5 boot turns to complete
+            boot_recs = self._wait_for_log_count(log_path, 5)
+            self.assertTrue(all(r["harness"] == "pi" for r in boot_recs))
+            dev_boot = [r for r in boot_recs if r["agent_id"] == "pi-pod/dev"][0]
+            self.assertIn("--append-system-prompt", dev_boot["args"])
+            self.assertIn("--model", dev_boot["args"])
+            self.assertIn("anthropic/claude-sonnet-4-5:medium", dev_boot["args"])
+            self.assertNotIn("--continue", dev_boot["args"])
+
+            # Send two consecutive doorbells to dev -> must serialize and pass --continue
+            self.core.doorbell("pi-pod/dev", "first ping", sender="ultron-prime")
+            self.core.doorbell("pi-pod/dev", "second ping", sender="ultron-prime")
+            all_recs = self._wait_for_log_count(log_path, 7)
+            dev_resumes = [r for r in all_recs if r["agent_id"] == "pi-pod/dev" and "--continue" in r["args"]]
+            self.assertEqual(len(dev_resumes), 2)
+            self.assertIn("first ping", dev_resumes[0]["args"][-1])
+            self.assertIn("second ping", dev_resumes[1]["args"][-1])
+
+            # Probe reports alive, stop cleans up worker dirs
+            live = self.core.probe_liveness("pi-pod")
+            self.assertEqual(live["agents"]["pi-pod/dev"]["state"], "alive")
+            stopped = self.core.stop_team("pi-pod")
+            self.assertEqual(stopped["status"], "disabled")
+            with self.assertRaisesRegex(ValueError, "DISABLED"):
+                self.core.doorbell("pi-pod/dev", "after stop", sender="ultron-prime")
+
+    def test_dsh_full_lifecycle_session_capture_and_patch(self) -> None:
+        log_path = self.root / "dsh.log"
+        fake_dsh = self._make_fake_cli("dsh", log_path, emit_json='{"type":"session.created","sessionId":"dsh-sess-42"}')
+        env = {"ULTRON_DSH_BIN": str(fake_dsh)}
+        with mock.patch.dict(os.environ, env):
+            os.environ.pop("DSH_HOME", None)
+            self.core.register_prime("prime-1", harness="antigravity")
+            self.core.create_team(
+                slug="dsh-pod",
+                name="DSH Pod",
+                mission="DSH test",
+                default_model="large",
+                harness="dsh",
+                target_repo=str(self.target_repo),
+            )
+            self.core.add_role("dsh-pod", role="spec", title="Spec", responsibilities="Spec", write_tools=False)
+            self.core.add_role("dsh-pod", role="dev", title="Dev", responsibilities="Dev", write_tools=True)
+
+            spawned = self.core.spawn_team("dsh-pod", mission_brief="Verify DSH")
+            self.assertEqual(spawned["harness"], "dsh")
+            boot_recs = self._wait_for_log_count(log_path, 3)
+            spec_boot = [r for r in boot_recs if r["agent_id"] == "dsh-pod/spec"][0]
+            dev_boot = [r for r in boot_recs if r["agent_id"] == "dsh-pod/dev"][0]
+
+            # Explicit DSH_HOME injected even when unset in parent env
+            self.assertTrue(dev_boot["dsh_home"])
+            # Read-only spec runs in ultron_root (no --add-dir ext-app); dev runs in ext-app with --add-dir ultron_root
+            self.assertEqual(Path(spec_boot["cwd"]).resolve(), self.root.resolve())
+            self.assertEqual(Path(dev_boot["cwd"]).resolve(), self.target_repo.resolve())
+            self.assertIn("--add-dir", dev_boot["args"])
+            self.assertIn("--patch", dev_boot["args"])
+            patch_idx = dev_boot["args"].index("--patch") + 1
+            patch_text = Path(dev_boot["args"][patch_idx]).read_text(encoding="utf-8")
+            self.assertIn("id: agent-default-model", patch_text)
+            self.assertIn("model: deepseek-reasoner", patch_text)
+
+            # Doorbell resumes with captured sessionId
+            self.core.doorbell("dsh-pod/dev", "resume check", sender="ultron-prime")
+            all_recs = self._wait_for_log_count(log_path, 4)
+            resumes = [r for r in all_recs if "--session-id" in r["args"]]
+            self.assertEqual(len(resumes), 1)
+            self.assertEqual(resumes[0]["args"][resumes[0]["args"].index("--session-id") + 1], "dsh-sess-42")
+            self.assertIn("resume check", resumes[0]["args"][-1])
+
+            stopped = self.core.stop_team("dsh-pod")
+            self.assertEqual(stopped["status"], "disabled")
+
+    def test_codex_full_lifecycle_thread_capture_and_effort(self) -> None:
+        log_path = self.root / "codex.log"
+        fake_codex = self._make_fake_cli("codex", log_path, emit_json='{"type":"thread.started","thread_id":"codex-thr-99"}')
+        with mock.patch.dict(os.environ, {"ULTRON_CODEX_BIN": str(fake_codex)}):
+            self.core.register_prime("prime-1", harness="antigravity")
+            self.core.create_team(
+                slug="cdx-pod",
+                name="Codex Pod",
+                mission="Codex test",
+                default_model="gpt-5.2-codex:high",
+                harness="codex",
+                target_repo=str(self.target_repo),
+            )
+            self.core.add_role("cdx-pod", role="spec", title="Spec", responsibilities="Spec", write_tools=False)
+            self.core.add_role("cdx-pod", role="dev", title="Dev", responsibilities="Dev", write_tools=True)
+
+            spawned = self.core.spawn_team("cdx-pod", mission_brief="Verify Codex")
+            self.assertEqual(spawned["harness"], "codex")
+            boot_recs = self._wait_for_log_count(log_path, 3)
+            spec_boot = [r for r in boot_recs if r["agent_id"] == "cdx-pod/spec"][0]
+            dev_boot = [r for r in boot_recs if r["agent_id"] == "cdx-pod/dev"][0]
+
+            # Read-only spec scoped to ultron_root; dev scoped to target_repo + --add-dir ultron_root
+            self.assertEqual(Path(spec_boot["args"][spec_boot["args"].index("-C") + 1]).resolve(), self.root.resolve())
+            self.assertEqual(Path(dev_boot["args"][dev_boot["args"].index("-C") + 1]).resolve(), self.target_repo.resolve())
+            self.assertIn("--add-dir", dev_boot["args"])
+            self.assertIn("-m", dev_boot["args"])
+            self.assertEqual(dev_boot["args"][dev_boot["args"].index("-m") + 1], "gpt-5.2-codex")
+            self.assertIn('model_reasoning_effort="high"', dev_boot["args"])
+
+            # Doorbell resumes with captured thread_id
+            self.core.doorbell("cdx-pod/dev", "codex follow-up", sender="ultron-prime")
+            all_recs = self._wait_for_log_count(log_path, 4)
+            resumes = [r for r in all_recs if "resume" in r["args"]]
+            self.assertEqual(len(resumes), 1)
+            self.assertEqual(resumes[0]["args"][resumes[0]["args"].index("resume") + 1], "codex-thr-99")
+            self.assertIn("codex follow-up", resumes[0]["args"][-1])
+
+            stopped = self.core.stop_team("cdx-pod")
+            self.assertEqual(stopped["status"], "disabled")
+
+    def test_mixed_team_combining_pi_dsh_and_codex(self) -> None:
+        pi_log = self.root / "mix_pi.log"
+        dsh_log = self.root / "mix_dsh.log"
+        cdx_log = self.root / "mix_cdx.log"
+        fake_pi = self._make_fake_cli("pi", pi_log, emit_json='{"type":"agent_end"}')
+        fake_dsh = self._make_fake_cli("dsh", dsh_log, emit_json='{"sessionId":"dsh-mix-1"}')
+        fake_cdx = self._make_fake_cli("codex", cdx_log, emit_json='{"type":"thread.started","thread_id":"cdx-mix-1"}')
+        env = {
+            "ULTRON_PI_BIN": str(fake_pi),
+            "ULTRON_DSH_BIN": str(fake_dsh),
+            "ULTRON_CODEX_BIN": str(fake_cdx),
+        }
+        with mock.patch.dict(os.environ, env):
+            self.core.register_prime("prime-1", harness="antigravity")
+            self.core.create_team(
+                slug="tri-new",
+                blueprint="coding-light",
+                mission="Mixed Pi + DSH + Codex team",
+                default_model="inherit",
+                harness="pi",
+            )
+            self.core.set_team_harness("tri-new", "codex", role="lead")
+            self.core.set_team_harness("tri-new", "dsh", role="dev")
+
+            spawned = self.core.spawn_team("tri-new")
+            self.assertEqual(spawned["harness"], "mixed")
+            self.assertEqual(spawned["harnesses"], ["codex", "dsh", "pi"])
+            self._wait_for_log_count(cdx_log, 1)
+            self._wait_for_log_count(dsh_log, 1)
+            self._wait_for_log_count(pi_log, 2)
+
+            live = self.core.probe_liveness("tri-new")
+            self.assertEqual(live["harnesses"], ["codex", "dsh", "pi"])
+            self.assertTrue(all(r["state"] == "alive" for r in live["agents"].values()))
+
+            stopped = self.core.stop_team("tri-new")
+            self.assertEqual(stopped["harness"], "mixed")
+            self.assertEqual(stopped["status"], "disabled")
 
 
 if __name__ == "__main__":
