@@ -1718,6 +1718,66 @@ def drain_turn_worker(worker_dir: Path) -> int:
     return 0
 
 
+def watch_turn_queues(runtime_dir: Path, poll_interval: float = 0.5) -> int:
+    """Unsandboxed host-side dispatcher for turn_workers/*/queue/*.json.
+
+    When a role inside an OS-sandboxed harness (e.g. Codex Landlock/Seatbelt) calls
+    `core.py doorbell`, it can write queue files under <runtime_dir>/turn_workers/,
+    but its child processes may be reaped or network-isolated by the sandbox.
+    This single per-HQ watcher (launched by Prime during spawn-team) dispatches
+    `_drain-turn` from the unsandboxed host environment and exits automatically
+    once no active turn_workers/*/meta.json remain.
+    """
+    runtime_dir = runtime_dir.resolve()
+    workers_root = runtime_dir / TURN_WORKERS_DIRNAME
+    workers_root.mkdir(parents=True, exist_ok=True)
+    lock_path = workers_root / ".watcher.lock"
+    pid_path = workers_root / ".watcher.pid"
+
+    lock_fd = open(lock_path, "a+", encoding="utf-8")
+    try:
+        if fcntl is not None:
+            try:
+                fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return 0
+        pid_path.write_text(f"{os.getpid()}\n", encoding="utf-8")
+        empty_ticks = 0
+        while True:
+            if not workers_root.is_dir():
+                break
+            worker_dirs = [p for p in workers_root.iterdir() if p.is_dir() and (p / "meta.json").is_file()]
+            if not worker_dirs:
+                empty_ticks += 1
+                if empty_ticks >= 4:
+                    break
+                time.sleep(poll_interval)
+                continue
+            empty_ticks = 0
+            for wdir in worker_dirs:
+                qdir = wdir / "queue"
+                if qdir.is_dir() and any(qdir.glob("*.json")):
+                    pid_file = wdir / "worker.pid"
+                    running = False
+                    if pid_file.is_file():
+                        try:
+                            running = _pid_is_alive(int(pid_file.read_text(encoding="utf-8").strip()))
+                        except (OSError, ValueError):
+                            running = False
+                    if not running:
+                        QueuedTurnAdapter._spawn_worker(wdir)
+            time.sleep(poll_interval)
+    finally:
+        pid_path.unlink(missing_ok=True)
+        if fcntl is not None:
+            try:
+                fcntl.flock(lock_fd.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+        lock_fd.close()
+    return 0
+
+
 class QueuedTurnAdapter(HarnessAdapter):
     """Base adapter for CLI harnesses that use persistent on-disk sessions + one-shot headless turns.
 
@@ -1832,6 +1892,17 @@ class QueuedTurnAdapter(HarnessAdapter):
         # Intentionally detached background worker; suppress Popen.__del__ ResourceWarning.
         proc.returncode = 0
 
+    @staticmethod
+    def _ensure_queue_watcher(runtime_dir: Path) -> None:
+        proc = subprocess.Popen(
+            [sys.executable, str(Path(__file__).resolve()), "_watch-queues", str(runtime_dir)],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        proc.returncode = 0
+
     def _stop_worker(self, sid: str, core: Optional["UltronCore"] = None) -> Optional[str]:
         worker_dir = self._worker_dir(sid, core)
         if not worker_dir.exists():
@@ -1887,6 +1958,7 @@ class QueuedTurnAdapter(HarnessAdapter):
                     "session_id": sid,
                     "model": self._model_display(sp),
                 })
+            self._ensure_queue_watcher(core.runtime_dir)
         except Exception:
             self.rollback_roles(session_ids)
             raise
@@ -1975,7 +2047,8 @@ class QueuedTurnAdapter(HarnessAdapter):
                 f"The role may have been stopped."
             )
         self._enqueue_prompt(worker_dir, text)
-        self._spawn_worker(worker_dir)
+        if not os.environ.get("CODEX_SANDBOX"):
+            self._spawn_worker(worker_dir)
 
 
 class PiAdapter(QueuedTurnAdapter):
@@ -7004,9 +7077,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_ui.add_argument("--port", type=int, default=8420, help="HTTP port (default: 8420)")
     p_ui.add_argument("--no-open", action="store_true", help="Do not open default browser automatically")
 
-    # Internal detached turn-queue drainer (for pi / dsh / codex turn-based harnesses)
+    # Internal detached turn-queue drainer & watcher (for pi / dsh / codex turn-based harnesses)
     p_dt = sub.add_parser("_drain-turn", help=argparse.SUPPRESS)
     p_dt.add_argument("worker_dir", help="Path to turn worker directory")
+    p_wq = sub.add_parser("_watch-queues", help=argparse.SUPPRESS)
+    p_wq.add_argument("runtime_dir", help="Path to ULTRON .runtime directory")
 
     return parser
 
@@ -7019,6 +7094,8 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.command == "_drain-turn":
         return drain_turn_worker(Path(args.worker_dir))
+    if args.command == "_watch-queues":
+        return watch_turn_queues(Path(args.runtime_dir))
 
     try:
         core = UltronCore(repo_root=args.root)
