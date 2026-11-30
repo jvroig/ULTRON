@@ -1312,10 +1312,10 @@ class OpenCodeAdapter(HarnessAdapter):
         for sp in specs:
             Path(sp["role_context_path"]).write_text(sp["role_context"], encoding="utf-8")
 
-        created: List[Tuple[str, str, str]] = []  # (role, session_id, role_dir)
+        created: List[Tuple[str, str, str]] = []  # (role, session_id, session_dir)
         try:
             for sp in specs:
-                role_dir = sp["role_dir"]
+                session_dir = sp.get("target_repo_abs") or sp["role_dir"]
                 m = resolved_models[sp["role"]]
                 create_body: Dict[str, Any] = {
                     "title": sp["session_name"],
@@ -1323,11 +1323,11 @@ class OpenCodeAdapter(HarnessAdapter):
                 }
                 if m is not None:
                     create_body["model"] = {"providerID": m["providerID"], "id": m["modelID"]}
-                _, sess = self._request("POST", "/session", query={"directory": role_dir}, body=create_body)
+                _, sess = self._request("POST", "/session", query={"directory": session_dir}, body=create_body)
                 if not isinstance(sess, dict) or not sess.get("id"):
                     raise RuntimeError(f"OpenCode POST /session returned unexpected payload for '{sp['agent_id']}': {sess!r}")
                 sid = str(sess["id"])
-                created.append((sp["role"], sid, role_dir))
+                created.append((sp["role"], sid, session_dir))
 
                 prompt_body: Dict[str, Any] = {
                     "system": sp["role_context"],
@@ -1339,7 +1339,7 @@ class OpenCodeAdapter(HarnessAdapter):
                 self._request(
                     "POST",
                     f"/session/{sid}/prompt_async",
-                    query={"directory": role_dir},
+                    query={"directory": session_dir},
                     body=prompt_body,
                 )
         except Exception as exc:
