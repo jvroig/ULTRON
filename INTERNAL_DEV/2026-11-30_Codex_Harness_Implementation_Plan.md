@@ -1,7 +1,7 @@
 # Implementation Plan: OpenAI Codex CLI Harness (`codex`)
 
 - **Date:** 2026-11-30
-- **Status:** Implemented & Unit-Tested (Phase 3 Complete; Live Subscription E2E Testing Deferred)
+- **Status:** Implemented, Unit-Tested & Live Subscription E2E Verified (Phase 3 Complete — `codex-cli 0.172.0`, ChatGPT `--device-auth`, `gpt-5.6-terra` & `gpt-6-luna`)
 - **Prerequisite Findings:** [2026-11-30_Codex_Harness_Findings.md](2026-11-30_Codex_Harness_Findings.md)
 - **Smoke-Test Verified:** `npx -y @openai/codex` (`codex-cli 0.172.0` — verified `codex exec --help` and `codex exec resume --help`)
 

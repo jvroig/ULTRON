@@ -121,19 +121,18 @@ Sessions are named `ultron--<team>--<role>`; that name is the role's doorbell ad
 
 ## OpenAI Codex CLI requirements (`codex`)
 
-> **Tentative Implementation:** Unit-tested against `codex-cli 0.172.0` CLI contracts and fake-binary
-> E2E lifecycle tests; live subscription E2E verification is deferred pending an active ChatGPT/Codex login.
-
 - **Binary:** `codex` on `PATH` (or `ULTRON_CODEX_BIN`). Install via `npm install -g @openai/codex`.
-- **Auth:** ChatGPT Plus/Pro/Team/Enterprise subscription via `codex login` (`~/.codex/auth.json` / `$CODEX_HOME`),
+- **Auth:** ChatGPT subscription via `codex login` (or `codex login --device-auth` for remote/headless hosts,
+  after enabling *Device code sign-in for Codex* in ChatGPT Security Settings; stores `~/.codex/auth.json`),
   or `CODEX_API_KEY` / `OPENAI_API_KEY`.
-- **Turn-based queue & `thread_id` capture:** Boot runs `codex exec --json -C <cwd> -s workspace-write -c approval_policy="never" --skip-git-repo-check`
+- **Turn-based queue & `thread_id` capture:** Boot runs `codex exec --json -C <cwd> -s workspace-write [--add-dir <ultron_root>] -c approval_policy="never" --skip-git-repo-check`
   and captures `thread_id` from the first `{"type":"thread.started","thread_id":"..."}` event; subsequent
-  doorbells resume via `codex exec --json ... resume <thread_id>`.
-- **Models & reasoning effort:** Portable tiers map to `small -> gpt-5.1-codex-mini`, `medium -> inherit`,
-  `large -> gpt-5.2-codex` (overridable via `ULTRON_CODEX_MODEL_{SMALL,MEDIUM,LARGE}`). Explicit models
-  support an optional `:<effort>` suffix (`low`, `medium`, `high`, `xhigh`, e.g. `gpt-5.2-codex:high` →
-  `-m gpt-5.2-codex -c model_reasoning_effort="high"`).
+  doorbells pass the same `-C` / `-s workspace-write` / `--add-dir` flags before `resume <thread_id>` so
+  resumed turns retain write access instead of falling back to Codex's default `read-only` sandbox.
+- **Models & reasoning effort:** Portable tiers map to `small -> gpt-6-luna`, `medium -> inherit`,
+  `large -> gpt-5.6-terra` (overridable via `ULTRON_CODEX_MODEL_{SMALL,MEDIUM,LARGE}`). Explicit models
+  support an optional `:<effort>` suffix (`low`, `medium`, `high`, `xhigh`, e.g. `gpt-5.6-terra:high` →
+  `-m gpt-5.6-terra -c model_reasoning_effort="high"`).
 - **External repos & OS sandbox read-only:** Read-write roles run with `-C <target_repo> -s workspace-write --add-dir <ultron_root>`.
   Read-only roles run with `-C <ultron_root> -s workspace-write` (omitting `<target_repo>` from writable dirs)
   so OS-level Landlock/Seatbelt blocks edits to `<target_repo>` while permitting `core.py` board writes.

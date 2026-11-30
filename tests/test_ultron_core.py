@@ -3205,10 +3205,10 @@ class QueuedTurnHarnessesTestCase(unittest.TestCase):
 
         # Codex: inherit -> None; tier defaults; model:effort split
         self.assertIsNone(resolve_codex_model("inherit"))
-        self.assertEqual(resolve_codex_model("small"), ("gpt-5.1-codex-mini", None))
+        self.assertEqual(resolve_codex_model("small"), ("gpt-6-luna", None))
         self.assertIsNone(resolve_codex_model("medium"))
-        self.assertEqual(resolve_codex_model("large"), ("gpt-5.2-codex", None))
-        self.assertEqual(resolve_codex_model("gpt-5.2-codex:high"), ("gpt-5.2-codex", "high"))
+        self.assertEqual(resolve_codex_model("large"), ("gpt-5.6-terra", None))
+        self.assertEqual(resolve_codex_model("gpt-5.6-terra:high"), ("gpt-5.6-terra", "high"))
 
     def test_pi_full_lifecycle_and_serialized_doorbells(self) -> None:
         log_path = self.root / "pi.log"
@@ -3339,12 +3339,15 @@ class QueuedTurnHarnessesTestCase(unittest.TestCase):
             self.assertEqual(dev_boot["args"][dev_boot["args"].index("-m") + 1], "gpt-5.2-codex")
             self.assertIn('model_reasoning_effort="high"', dev_boot["args"])
 
-            # Doorbell resumes with captured thread_id
+            # Doorbell resumes with captured thread_id AND preserves -C, -s workspace-write, --add-dir
             self.core.doorbell("cdx-pod/dev", "codex follow-up", sender="ultron-prime")
             all_recs = self._wait_for_log_count(log_path, 4)
             resumes = [r for r in all_recs if "resume" in r["args"]]
             self.assertEqual(len(resumes), 1)
             self.assertEqual(resumes[0]["args"][resumes[0]["args"].index("resume") + 1], "codex-thr-99")
+            self.assertIn("-s", resumes[0]["args"])
+            self.assertEqual(resumes[0]["args"][resumes[0]["args"].index("-s") + 1], "workspace-write")
+            self.assertIn("--add-dir", resumes[0]["args"])
             self.assertIn("codex follow-up", resumes[0]["args"][-1])
 
             stopped = self.core.stop_team("cdx-pod")

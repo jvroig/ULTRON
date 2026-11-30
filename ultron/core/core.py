@@ -76,9 +76,9 @@ DSH_MODEL_TIER_ENVS = {
     "large": "ULTRON_DSH_MODEL_LARGE",
 }
 CODEX_MODEL_FOR_TIER = {
-    "small": "gpt-5.1-codex-mini",
+    "small": "gpt-6-luna",
     "medium": "inherit",
-    "large": "gpt-5.2-codex",
+    "large": "gpt-5.6-terra",
 }
 CODEX_MODEL_TIER_ENVS = {
     "small": "ULTRON_CODEX_MODEL_SMALL",
@@ -2284,6 +2284,9 @@ class CodexAdapter(QueuedTurnAdapter):
         ]
         resume_cmd = [
             codex_bin, "exec", "--json",
+            "-C", sp["cwd"],
+            "-s", sp.get("sandbox_mode", "workspace-write"),
+            *add_dir_args,
             *model_args,
             "-c", 'approval_policy="never"',
             "--skip-git-repo-check",
