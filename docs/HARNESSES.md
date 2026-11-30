@@ -71,9 +71,12 @@ Sessions are named `ultron--<team>--<role>`; that name is the role's doorbell ad
   `ollama/qwen3-coder:32b`, `vllm/deepseek-r1:32b`) via `create-team --model`, `add-role --model`,
   or `set-model`; pass `inherit` to intentionally use the default model configured in
   `opencode.json`; or export `ULTRON_OPENCODE_MODEL_{SMALL,MEDIUM,LARGE}` to map blueprint tiers.
-- **Hard permissions:** `spawn-team` attaches a `PermissionRuleset` to every session denying `task`
-  (no rogue subagents), `question` (never hang headless), Prime-only `core.py` lifecycle commands,
-  and `edit`/`write`/`apply_patch` on `read_only_mode` roles.
+- **Hard permissions & `opencode.json` requirement:** `spawn-team` attaches a `PermissionRuleset` to
+  every session denying `task` (no rogue subagents), `question` (never hang headless), Prime-only
+  `core.py` lifecycle commands, and `edit`/`write`/`apply_patch` on `read_only_mode` roles. Because
+  OpenCode `1.19.x` strips `"action": "allow"` rules from `POST /session` payloads, **set
+  `"permission": {"external_directory": "allow"}` in your `opencode.json`** so roles working in an
+  external `--target-repo` can invoke `core.py` in ULTRON HQ without hanging on interactive approval.
 - **OpenCode as ULTRON PRIME:** Attach to `opencode serve` (`opencode attach http://127.0.0.1:4096`),
   load `ultron/core/ULTRON_PRIME.md`, discover your session ID (`opencode session list --format json`
   or `GET /session`), and run `core.py register-prime --id <ses_id> --harness opencode`. Pair with a
