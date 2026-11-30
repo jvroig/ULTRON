@@ -3295,6 +3295,7 @@ class QueuedTurnHarnessesTestCase(unittest.TestCase):
             patch_idx = dev_boot["args"].index("--patch") + 1
             patch_text = Path(dev_boot["args"][patch_idx]).read_text(encoding="utf-8")
             self.assertIn("id: agent-default-model", patch_text)
+            self.assertIn("provider: deepseek-official", patch_text)
             self.assertIn("model: deepseek-reasoner", patch_text)
 
             # Doorbell resumes with captured sessionId

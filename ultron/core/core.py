@@ -2148,11 +2148,14 @@ class DshAdapter(QueuedTurnAdapter):
         patch_args: List[str] = []
         if resolved is not None:
             provider_id, model_id = resolved
+            effective_provider = provider_id or os.environ.get("ULTRON_DSH_PROVIDER", "").strip() or "deepseek-official"
             patch_path = worker_dir / "model.patch.yml"
-            lines = ["- id: agent-default-model", "  config:"]
-            if provider_id:
-                lines.append(f"    provider: {provider_id}")
-            lines.append(f"    model: {model_id}")
+            lines = [
+                "- id: agent-default-model",
+                "  config:",
+                f"    provider: {effective_provider}",
+                f"    model: {model_id}",
+            ]
             patch_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
             patch_args = ["--patch", str(patch_path)]
 

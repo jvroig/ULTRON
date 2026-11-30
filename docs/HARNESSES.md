@@ -112,7 +112,10 @@ Sessions are named `ultron--<team>--<role>`; that name is the role's doorbell ad
 - **Per-role models (`--patch`):** Portable tiers map to `small -> deepseek-flash`, `medium -> inherit`,
   `large -> deepseek-reasoner` (overridable via `ULTRON_DSH_MODEL_{SMALL,MEDIUM,LARGE}` or explicit
   `<model>` / `<provider>/<model>`). Non-`inherit` models generate a Cordis `model.patch.yml` targeting
-  `agent-default-model` passed via `--patch`.
+  `agent-default-model` with an explicit `provider` (defaulting to `ULTRON_DSH_PROVIDER` / `deepseek-official`)
+  passed via `--patch`. For local OpenAI-compatible servers (e.g. `llama-server`, Ollama, vLLM), configure
+  a custom provider under `llm-pi-ai` (`api: openai-completions`) in `$DSH_HOME/profiles/headless/cordis.patch.yml`
+  and pass `--model <provider>/<model>` (note: `deepseek-official` uses DeepSeek's Messages wire format for tool calls).
 - **External repos & read-only roles:** Read-write roles run in `<target_repo>` with `--add-dir <ultron_root>`;
   read-only roles run in `<ultron_root>` without adding `<target_repo>` as writable.
 
