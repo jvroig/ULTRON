@@ -1699,12 +1699,13 @@ def drain_turn_worker(worker_dir: Path) -> int:
                 logf.write(f"[{now_iso()}] EXIT: {rc}\n")
                 logf.flush()
 
-            if is_boot and (rc == 0 or (needs_ext and ext_id) or not needs_ext):
+            if is_boot and rc == 0:
                 meta["boot_done"] = True
-                if ext_id:
-                    meta["external_session_id"] = ext_id
-                if meta_path.is_file():
-                    _atomic_write_json(meta_path, meta)
+            if ext_id:
+                meta["external_session_id"] = ext_id
+            meta["last_exit_code"] = rc
+            if meta_path.is_file():
+                _atomic_write_json(meta_path, meta)
             item_path.unlink(missing_ok=True)
     finally:
         pid_path.unlink(missing_ok=True)
@@ -1882,6 +1883,7 @@ class QueuedTurnAdapter(HarnessAdapter):
                     "agent_id": sp["agent_id"],
                     "role": sp["role"],
                     "harness": self.name,
+                    "session_name": f"ultron--{sp['team_slug']}--{sp['role']}",
                     "session_id": sid,
                     "model": self._model_display(sp),
                 })
@@ -2051,8 +2053,8 @@ class PiAdapter(QueuedTurnAdapter):
             "agent_id": sp["agent_id"],
             "session_id": sid,
             "cwd": cwd,
-            "boot_cmd": [pi_bin, *common_flags, "--"],
-            "resume_cmd": [pi_bin, "--continue", *common_flags, "--"],
+            "boot_cmd": [pi_bin, *common_flags],
+            "resume_cmd": [pi_bin, "--continue", *common_flags],
             "needs_external_session_id": False,
             "external_session_id": "",
             "session_id_keys": [],

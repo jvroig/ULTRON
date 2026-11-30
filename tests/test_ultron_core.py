@@ -3232,6 +3232,7 @@ class QueuedTurnHarnessesTestCase(unittest.TestCase):
             self.assertEqual(spawned["harness"], "pi")
             self.assertEqual(spawned["status"], "active")
             self.assertEqual(len(spawned["sessions"]), 5)
+            self.assertTrue(all(s["session_name"].startswith("ultron--pi-pod--") for s in spawned["sessions"]))
 
             # Wait for all 5 boot turns to complete
             boot_recs = self._wait_for_log_count(log_path, 5)
@@ -3241,6 +3242,7 @@ class QueuedTurnHarnessesTestCase(unittest.TestCase):
             self.assertIn("--model", dev_boot["args"])
             self.assertIn("anthropic/claude-sonnet-4-5:medium", dev_boot["args"])
             self.assertNotIn("--continue", dev_boot["args"])
+            self.assertNotIn("--", dev_boot["args"])
 
             # Send two consecutive doorbells to dev -> must serialize and pass --continue
             self.core.doorbell("pi-pod/dev", "first ping", sender="ultron-prime")
