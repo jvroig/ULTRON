@@ -102,7 +102,7 @@ ROLE_CONTEXT_IMPORT = f"@{ROLE_CONTEXT_FILENAME}"
 HARNESS_TOOLS = {
     "antigravity": {
         "shell": "run_command", "read": "read_file", "write": "write_file", "edit": "edit_file",
-        "grep": "grep_search", "find": "find_by_name", "doorbell": "run_command",
+        "grep": "grep_search", "find": "find_by_name", "doorbell": "send_message",
     },
     "claude-code": {
         "shell": "Bash", "read": "Read", "write": "Write", "edit": "Edit",
@@ -794,7 +794,11 @@ class AntigravityAdapter(HarnessAdapter):
         return "your Antigravity conversation UUID, bound by `spawn-team`"
 
     def doorbell_call(self) -> str:
-        return 'run `python3 ultron/core/core.py doorbell <target_agent_id> "Doorbell: Posted on Thread <thread_id> (\'Title\')..." --from <your_agent_id>` via `run_command`'
+        return (
+            'call `send_message(Recipient="<conversation_uuid>", Message="Doorbell: Posted on Thread <thread_id> (\'Title\')...")` '
+            'for Antigravity teammates (or run `python3 ultron/core/core.py doorbell <target_agent_id> "..." --from <your_agent_id>` '
+            'for cross-harness targets)'
+        )
 
     def charters_block(self, ctx: Mapping[str, Any]) -> str:
         return (
