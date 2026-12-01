@@ -1,5 +1,7 @@
 # ULTRON
 
+![ULTRON](ultron_banner.jpg)
+
 **Universal Layered Team and Role Orchestration Network (ULTRON)** is an open-source, pure Git-native multi-agent orchestration framework engineered for high-autonomy software engineering and complex operational campaigns.
 
 ULTRON runs on top of an agentic harness. **Claude Code** and **Google Antigravity** are supported today through harness adapters, and one hive can mix them: each team runs on its own harness. [`docs/HARNESSES.md`](docs/HARNESSES.md) maps every ULTRON action to each harness's tools; [`docs/ARCHITECTURE.md` §8](docs/ARCHITECTURE.md#8-harness-layer) covers the adapter design and how to add a harness.
