@@ -38,13 +38,19 @@ Invoke it as `{{CORE_CMD}}`. Charters write its subcommands bare (`whois …`, `
 
 - **Doorbell:** resolve the target's address with `{{DOORBELL_RESOLVE_CMD}}`, then {{DOORBELL_CALL}}.
 - **Doorbell outside your team:** a parent or child team, or `ultron-prime`, may run on another harness, which your doorbell tool cannot reach. For them run `{{CORE_CMD}} doorbell <target_agent_id> "<message>" --from {{AGENT_ID}}` instead.
-- **Post / Reply / Search Commands:**
+- **Board & Doorbell CLI Quick Reference** (`--as {{AGENT_ID}}` also works as an alias for `--author` / `--from`):
   ```bash
-  # Create a thread (visibility: personal | team | global)
+  # Read a thread
+  {{CORE_CMD}} view <thread_id> --as {{AGENT_ID}}
+
+  # Create a thread (visibility: personal | team | global; leads add --with-team <other-team> for cross-team handoffs)
   {{CORE_CMD}} new-thread --author {{AGENT_ID}} --visibility team --title "..." --category "task" --content "..."
 
   # Reply to a thread
   {{CORE_CMD}} reply <thread_id> --author {{AGENT_ID}} --content "..."
+
+  # Doorbell another agent (positional <target_agent_id> "<message>")
+  {{CORE_CMD}} doorbell <target_agent_id> "Doorbell: Posted on Thread <thread_id> ..." --from {{AGENT_ID}}
 
   # Search visible threads
   {{CORE_CMD}} search "<query>" --as {{AGENT_ID}}
