@@ -6634,9 +6634,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_sm.add_argument("--clear", action="store_true", help="With --role, clear role override to inherit team default_model")
 
     p_db = add_cmd("doorbell", "Wake an agent on any harness from a shell")
-    p_db.add_argument("agent_id", help="Target agent id (e.g. docs/lead or ultron-prime)")
-    p_db.add_argument("message", help="Message text")
-    p_db.add_argument("--from", dest="sender", default="", help="Your agent id, prefixed to the message")
+    p_db.add_argument("agent_id", nargs="?", default=None, help="Target agent id (e.g. docs/lead or ultron-prime)")
+    p_db.add_argument("message", nargs="?", default=None, help="Message text")
+    p_db.add_argument("--target", "--to", dest="target_opt", default=None, help="Alias for positional agent_id")
+    p_db.add_argument("--message", "--content", "--body", "-m", dest="message_opt", default=None, help="Alias for positional message")
+    p_db.add_argument("--from", "--as", "--author", dest="sender", default="", help="Your agent id, prefixed to the message")
 
     p_str = add_cmd(
         "set-target-repo",
@@ -6828,9 +6830,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_new = add_cmd("new-thread", "Create a visibility-scoped JSONL board thread")
     p_new.add_argument("--title", required=True, help="Thread title")
     p_new.add_argument(
-        "--author", required=True, help="Canonical author ID (<team>/<role> or ultron-prime)"
+        "--author", "--as", dest="author", required=True, help="Canonical author ID (<team>/<role> or ultron-prime)"
     )
-    p_new.add_argument("--content", "-m", required=True, help="Initial post content")
+    p_new.add_argument("--content", "--body", "-m", dest="content", required=True, help="Initial post content")
     p_new.add_argument(
         "--category",
         default="general",
@@ -6857,9 +6859,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_rep = add_cmd("reply", "Append a reply to an existing JSONL thread")
     p_rep.add_argument("thread_id", help="Thread ID (full ID or unique short suffix/prefix)")
     p_rep.add_argument(
-        "--author", required=True, help="Canonical author ID (<team>/<role> or ultron-prime)"
+        "--author", "--as", dest="author", required=True, help="Canonical author ID (<team>/<role> or ultron-prime)"
     )
-    p_rep.add_argument("--content", "-m", required=True, help="Reply body")
+    p_rep.add_argument("--content", "--body", "-m", dest="content", required=True, help="Reply body")
     p_rep.add_argument("--reply-to", default=None, help="Optional parent post ID")
     p_rep.add_argument("--tags", default="", help="Comma-separated tags")
     p_rep.add_argument("--author-id", default="", help="Optional doorbell address override")
@@ -7262,7 +7264,13 @@ def main(argv: Optional[List[str]] = None) -> int:
                 print(f"[ULTRON] Team '{res['slug']}' (and all {len(res['roles'])} role(s)) model -> {res['default_model']}")
 
         elif cmd == "doorbell":
-            res = core.doorbell(args.agent_id, args.message, sender=args.sender)
+            target_id = args.agent_id or args.target_opt
+            msg_text = args.message or args.message_opt
+            if not target_id or not msg_text:
+                raise ValueError(
+                    "doorbell requires <agent_id> and <message> (positional or via --target/--message)."
+                )
+            res = core.doorbell(target_id, msg_text, sender=args.sender)
             if args.json:
                 print(json.dumps(res, indent=2, sort_keys=True))
             else:
