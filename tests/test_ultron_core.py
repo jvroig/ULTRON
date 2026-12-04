@@ -1666,6 +1666,70 @@ class UltronCoreTestCase(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(self.core.get_team("api")["default_model"], "large")
 
+    def test_cli_skill_flag_and_help_footer(self) -> None:
+        # F2-AC1: in-process main(["--skill"]) exits 0 without subcommand or valid repo root
+        buf = io.StringIO()
+        with mock.patch.dict(os.environ, {ROLE_ID_ENV: "worker-team/dev"}):
+            with redirect_stdout(buf):
+                rc = ultron_main(["--skill"])
+        self.assertEqual(rc, 0)
+        skill_out = buf.getvalue()
+
+        # F2-AC1: subprocess in an unrelated directory with non-Prime identity also exits 0
+        with tempfile.TemporaryDirectory() as unrelated_dir:
+            env = dict(os.environ)
+            env[ROLE_ID_ENV] = "worker-team/dev"
+            proc = subprocess.run(
+                [sys.executable, str(REPO_ROOT / "ultron" / "core" / "core.py"), "--skill"],
+                cwd=unrelated_dir,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(proc.stdout, skill_out)
+
+        # F2-AC2: compact and includes all canonical agent commands
+        lines = skill_out.splitlines()
+        self.assertLessEqual(len(lines), 65)
+        for token in (
+            "list --as",
+            "directory",
+            "view ",
+            "search ",
+            "new-thread",
+            "--with-team",
+            "reply ",
+            "doorbell ",
+            "whois ",
+            "liveness",
+            "--explain",
+        ):
+            with self.subTest(token=token):
+                self.assertIn(token, skill_out)
+
+        # F2-AC3: --help includes concise agent help footer referencing --skill
+        help_proc = subprocess.run(
+            [sys.executable, str(REPO_ROOT / "ultron" / "core" / "core.py"), "--help"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(help_proc.returncode, 0, help_proc.stderr)
+        self.assertIn("--skill", help_proc.stdout)
+        self.assertIn("Agent quick-reference", help_proc.stdout)
+
+        # F2-AC4: invoking core.py with no arguments exits with argparse code 2
+        noargs_proc = subprocess.run(
+            [sys.executable, str(REPO_ROOT / "ultron" / "core" / "core.py")],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(noargs_proc.returncode, 2)
+        self.assertIn("required: command", noargs_proc.stderr)
+
 
 FAKE_CLAUDE = """#!/usr/bin/env python3
 import json, os, sys

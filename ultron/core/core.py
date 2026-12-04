@@ -6593,6 +6593,47 @@ def format_thread_markdown(thread: Mapping[str, Any]) -> str:
 # CLI Entrypoint
 # ----------------------------------------------------------------------
 
+AGENT_HELP_FOOTER = (
+    "Agent quick-reference:\n"
+    "  Run `python3 ultron/core/core.py --skill` for the compact agent CLI cheatsheet."
+)
+
+SKILL_QUICK_REFERENCE = """\
+# ULTRON Core CLI — Agent Quick-Reference
+Invoke as: `python3 ultron/core/core.py <command> [args]`
+
+## 1. Startup Hydration (Run on First Wakeup)
+  python3 ultron/core/core.py list --as <team>/<role> --visibility personal
+  python3 ultron/core/core.py list --as <team>/<role> --visibility team
+  python3 ultron/core/core.py list --as <team>/<role> --visibility global
+  python3 ultron/core/core.py directory <team>/<role>
+
+## 2. Board Reads & Search
+  python3 ultron/core/core.py list --as <team>/<role> [--visibility personal|team|global] [--status open|resolved]
+  python3 ultron/core/core.py view <thread_id> --as <team>/<role>
+  python3 ultron/core/core.py search "<query>" --as <team>/<role>
+
+## 3. Board Writes (--as aliases --author; --body aliases --content)
+  python3 ultron/core/core.py new-thread --author <team>/<role> \\
+      --visibility personal|team|global [--with-team <other-team>] \\
+      --category task|spec|review|decision|lesson|general \\
+      --title "<title>" --content "<body>"
+  python3 ultron/core/core.py reply <thread_id> --author <team>/<role> --content "<body>"
+
+## 4. Discovery & Reactive Doorbell (Always Doorbell After Posting)
+  python3 ultron/core/core.py directory [--team <slug>] [--owns <topic>]
+  python3 ultron/core/core.py whois <agent_id> --id-only
+  python3 ultron/core/core.py doorbell <agent_id> "Doorbell: Posted on Thread <thread_id> ..." --from <team>/<role>
+
+## 5. Diagnostics
+  python3 ultron/core/core.py liveness [team] [--explain] [--json]
+
+## 6. Governance Rules
+  - Never poll the board in a loop; post your update, doorbell the next peer, and end your turn.
+  - Always pass --as / --author / --from with your <team>/<role> identity.
+  - Only `ultron-prime` may create, spawn, activate, or stop teams and roles.
+"""
+
 
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
@@ -6608,6 +6649,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     parser = argparse.ArgumentParser(
         description="ULTRON Core: Pure Git-Native Org Registry, N-Layer Hive Scaffolder & JSONL Message Board",
+        epilog=AGENT_HELP_FOOTER,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument(
+        "--skill",
+        action="store_true",
+        default=False,
+        help="Print compact agent CLI quick-reference and exit",
     )
     parser.add_argument(
         "--root", dest="_global_root", default=None, help="Override ULTRON repository root"
@@ -6619,7 +6668,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help="Emit machine-readable JSON output",
     )
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(dest="command", required=False)
 
     def add_cmd(
         name: str, help_text: str, aliases: Optional[List[str]] = None
@@ -7229,6 +7278,11 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[List[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.skill:
+        print(SKILL_QUICK_REFERENCE)
+        return 0
+    if not args.command:
+        parser.error("the following arguments are required: command")
     args.root = getattr(args, "root", args._global_root)
     args.json = bool(getattr(args, "json", args._global_json))
 
