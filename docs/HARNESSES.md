@@ -26,7 +26,8 @@ delivery, mixed hives, shell doorbell) is in [ARCHITECTURE.md §7.2 and §8](ARC
 - **Signed in:** every role and every Claude Code shell doorbell is a Claude call. `spawn-team`
   validates login status via `claude auth status` and warns if login expiry is within 48 hours.
   Renew with `claude auth login`, or use `claude setup-token` for unattended hives.
-- `workspace_mode: branch` is not supported yet.
+- **Git worktree isolation (`workspace_mode: branch`):** Supported. Read-write roles receive
+  `--add-dir=<worktree_path>` while keeping `cwd` in their role folder for `AGENTS.md` loading.
 
 Sessions are named `ultron--<team>--<role>`; that name is the role's doorbell address.
 
@@ -47,7 +48,9 @@ Sessions are named `ultron--<team>--<role>`; that name is the role's doorbell ad
   `medium -> inherit` (omits `--model`), and `large -> gemini-4-argon-medium`. Any explicit
   Antigravity model ID (e.g. `gemini-4-argon-high`, `gemini-4-neon-xhigh`, `gemini-3.8-flash-low`)
   can be passed via `--model` or updated with `core.py set-model`.
-- `workspace_mode: branch` is not supported yet.
+- **Git worktree isolation (`workspace_mode: branch`):** Supported. Each read-write role's
+  `role_context.generated.md` and boot prompt point to its isolated worktree under
+  `ultron/core/.runtime/worktrees/<team>/<role>/` (inside the active ULTRON workspace).
 
 ## OpenCode requirements
 
@@ -81,7 +84,8 @@ Sessions are named `ultron--<team>--<role>`; that name is the role's doorbell ad
   load `ultron/core/ULTRON_PRIME.md`, discover your session ID (`opencode session list --format json`
   or `GET /session`), and run `core.py register-prime --id <ses_id> --harness opencode`. Pair with a
   host cron/timer calling `core.py doorbell ultron-prime "Safety Cron tick..."` for periodic wakeups.
-- `workspace_mode: branch` is not supported yet.
+- **Git worktree isolation (`workspace_mode: branch`):** Supported. Each read-write role's session is
+  created with `POST /session?directory=<worktree_path>` rooted directly in its isolated worktree.
 
 ## Pi requirements (`pi`)
 
@@ -156,3 +160,18 @@ any-Role matrix:
   harnesses cleanly.
 - Before spawning Claude Code roles from an Antigravity shell, check `ps eww` for a `claude daemon`:
   one started from that shell passes its `ANTIGRAVITY_*` variables to every role.
+
+## Git worktree isolation (`workspace_mode: branch`)
+
+All six harnesses support `workspace_mode: branch` (`create-team --workspace branch`) for parallel isolated writes without cross-contamination:
+
+- **Provisioning & layout:** `spawn-team` validates Git repo + `HEAD` preflight after harness preflights, then provisions one isolated worktree per read-write role (`write_tools: true`) at `ultron/core/.runtime/worktrees/<team>/<role>/` on branch `ultron/<team>/<role>` (preserving monorepo subpaths when `--target-repo` points inside a subdirectory). Read-only roles (`write_tools: false`) do not receive a worktree.
+- **Per-harness routing:**
+  - `antigravity`: `role_context.generated.md` and boot prompt point to the isolated worktree path.
+  - `claude-code`: passes `--add-dir=<worktree_path>` while keeping `cwd` in `role_dir` for `AGENTS.md` loading.
+  - `opencode`: creates sessions via `POST /session?directory=<worktree_path>`.
+  - `pi`: sets worker `cwd` and `SHELL_START_DIR` to the isolated worktree path.
+  - `dsh` & `codex`: set `cwd` (and `-C` for Codex) to the isolated worktree path, pass `--add-dir <ultron_root>`, and for external repos also pass `--add-dir <git_common_dir>` so `git commit` can update `.git/worktrees/` without exposing the main checkout.
+- **Branch reuse & collision guard:** Re-spawning after a clean teardown re-attaches cleanly to the preserved `ultron/<team>/<role>` branch without losing prior commits. Spawning fails loud if the worktree path already exists on disk or the branch is checked out elsewhere.
+- **Atomic rollback:** If provisioning or role launch fails partway through (single-harness or mixed-harness), newly created worktrees are removed and newly created branches are deleted (pre-existing branches are preserved).
+- **Safe teardown (`stop-team [--cascade] [--force-worktree]`):** Clean worktrees are removed via `git worktree remove` while **keeping the `ultron/<team>/<role>` branch**. Dirty worktrees (uncommitted edits or untracked files) are **preserved untouched on disk** and reported in `preserved_dirty_worktrees` + CLI warning (exit `0`). Pass `--force-worktree` to force-remove dirty worktrees while still keeping their branches.
