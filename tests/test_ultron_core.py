@@ -3792,82 +3792,93 @@ class TestWorktreeIsolation(unittest.TestCase):
             env.update(extra)
         return env
 
-    def test_ac1_ac2_ac3_ac4_provisioning_readonly_parallel_writes_and_verify(self) -> None:
+    def test_ac1_ac2_ac3_ac4_provisioning_readonly_parallel_teams_and_verify(self) -> None:
         ext_repo = self._init_git_repo(Path(self.tmp.name) / "ext_repo")
-        self.core.create_team(
-            slug="wt-pod",
-            name="Worktree Pod",
-            mission="Parallel isolated writes",
-            workspace_mode="branch",
-            harness="antigravity",
-            target_repo=str(ext_repo),
-        )
-        self.core.add_role("wt-pod", "dev1", "Dev 1", "Implement A", write_tools=True)
-        self.core.add_role("wt-pod", "dev2", "Dev 2", "Implement B", write_tools=True)
-        self.core.add_role("wt-pod", "reviewer", "Reviewer", "Audit read-only", write_tools=False)
+        for t_slug, t_name in (("team-a", "Team A"), ("team-b", "Team B")):
+            self.core.create_team(
+                slug=t_slug,
+                name=t_name,
+                mission=f"Isolated team work for {t_slug}",
+                workspace_mode="branch",
+                harness="antigravity",
+                target_repo=str(ext_repo),
+            )
+            self.core.add_role(t_slug, "dev", "Dev", "Implement feature", write_tools=True)
+            self.core.add_role(t_slug, "reviewer", "Reviewer", "Audit read-only", write_tools=False)
 
         with mock.patch.dict(os.environ, self._agy_env()):
-            spawned = self.core.spawn_team("wt-pod")
+            spawned_a = self.core.spawn_team("team-a")
+            spawned_b = self.core.spawn_team("team-b")
 
-        self.assertEqual(spawned["status"], "active")
-        wt_base = (self.root / "ultron" / "core" / ".runtime" / "worktrees" / "wt-pod").resolve()
+        self.assertEqual(spawned_a["status"], "active")
+        self.assertEqual(spawned_b["status"], "active")
+        wt_a = (self.root / "ultron" / "core" / ".runtime" / "worktrees" / "team-a").resolve()
+        wt_b = (self.root / "ultron" / "core" / ".runtime" / "worktrees" / "team-b").resolve()
 
-        # AC-1: Read-write roles get isolated worktrees on ultron/<team>/<role>
-        for r_slug in ("lead", "dev1", "dev2"):
-            wt_dir = wt_base / r_slug
-            self.assertTrue(wt_dir.is_dir(), f"Missing worktree for {r_slug}")
-            branch = self._git(wt_dir, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
-            self.assertEqual(branch, f"ultron/wt-pod/{r_slug}")
+        # AC-1: One isolated Git worktree per team on ultron/<team>
+        self.assertTrue(wt_a.is_dir())
+        self.assertTrue(wt_b.is_dir())
+        self.assertEqual(self._git(wt_a, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip(), "ultron/team-a")
+        self.assertEqual(self._git(wt_b, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip(), "ultron/team-b")
+        # No per-role subdirectories or per-role branches
+        self.assertFalse((wt_a / "lead").exists())
+        self.assertFalse((wt_a / "dev").exists())
+        self.assertEqual(self._git(ext_repo, "branch", "--list", "ultron/team-a/*").stdout.strip(), "")
 
-        # AC-2: Read-only role gets NO worktree, NO branch, NO worktree_* keys in sessions.json
-        self.assertFalse((wt_base / "reviewer").exists())
-        branches = self._git(ext_repo, "branch", "--list", "ultron/wt-pod/*").stdout
-        self.assertNotIn("ultron/wt-pod/reviewer", branches)
-
+        # AC-2 & AC-4: ALL roles in the team (including read-only reviewer) share the team worktree
         sessions = json.loads((self.root / "ultron" / "core" / ".runtime" / "sessions.json").read_text(encoding="utf-8"))
-        # AC-4: Session persistence & core.verify()
-        for r_slug in ("lead", "dev1", "dev2"):
-            entry = sessions["agents"][f"wt-pod/{r_slug}"]
-            self.assertEqual(entry["worktree_path"], str(wt_base / r_slug))
-            self.assertEqual(entry["worktree_branch"], f"ultron/wt-pod/{r_slug}")
+        for r_slug in ("lead", "dev", "reviewer"):
+            entry = sessions["agents"][f"team-a/{r_slug}"]
+            self.assertEqual(entry["worktree_path"], str(wt_a))
+            self.assertEqual(entry["worktree_branch"], "ultron/team-a")
             self.assertEqual(entry["worktree_repo"], str(ext_repo.resolve()))
-        rev_entry = sessions["agents"]["wt-pod/reviewer"]
-        self.assertNotIn("worktree_path", rev_entry)
-        self.assertNotIn("worktree_branch", rev_entry)
-        self.assertNotIn("worktree_repo", rev_entry)
 
-        sess_by_aid = {s["agent_id"]: s for s in spawned["sessions"]}
-        self.assertEqual(sess_by_aid["wt-pod/dev1"]["worktree_path"], str(wt_base / "dev1"))
-        self.assertEqual(sess_by_aid["wt-pod/dev1"]["worktree_branch"], "ultron/wt-pod/dev1")
-        self.assertNotIn("worktree_path", sess_by_aid["wt-pod/reviewer"])
+        # Read-only reviewer context points to team-a worktree with read-only auditing notice
+        rev_ctx = (self.root / "ultron" / "hive" / "team-a" / "roles" / "reviewer" / ROLE_CONTEXT_FILENAME).read_text(encoding="utf-8")
+        self.assertIn(str(wt_a), rev_ctx)
+        self.assertIn("ultron/team-a", rev_ctx)
+        self.assertIn("Auditing the team's isolated Git worktree", rev_ctx)
+        self.assertNotIn("All file edits, builds, tests, and commits belong in this worktree", rev_ctx)
+
+        self.assertEqual(spawned_a["worktree_path"], str(wt_a))
+        self.assertEqual(spawned_a["worktree_branch"], "ultron/team-a")
+        sess_by_aid = {s["agent_id"]: s for s in spawned_a["sessions"]}
+        for r_slug in ("lead", "dev", "reviewer"):
+            self.assertEqual(sess_by_aid[f"team-a/{r_slug}"]["worktree_path"], str(wt_a))
+            self.assertEqual(sess_by_aid[f"team-a/{r_slug}"]["worktree_branch"], "ultron/team-a")
         self.core.verify()
 
-        # AC-3: Parallel isolated writes + commits to the exact same filename
-        dev1_wt = wt_base / "dev1"
-        dev2_wt = wt_base / "dev2"
-        (dev1_wt / "shared.txt").write_text("from-dev1\n", encoding="utf-8")
-        (dev2_wt / "shared.txt").write_text("from-dev2\n", encoding="utf-8")
-        self._git(dev1_wt, "add", "shared.txt")
-        self._git(dev1_wt, "commit", "-m", "dev1 edit")
-        self._git(dev2_wt, "add", "shared.txt")
-        self._git(dev2_wt, "commit", "-m", "dev2 edit")
+        # AC-3: Parallel isolated writes + commits from team-a and team-b to the exact same filename
+        (wt_a / "shared.txt").write_text("from-team-a\n", encoding="utf-8")
+        (wt_b / "shared.txt").write_text("from-team-b\n", encoding="utf-8")
+        self._git(wt_a, "add", "shared.txt")
+        self._git(wt_a, "commit", "-m", "team-a edit")
+        self._git(wt_b, "add", "shared.txt")
+        self._git(wt_b, "commit", "-m", "team-b edit")
 
-        self.assertEqual((dev1_wt / "shared.txt").read_text(encoding="utf-8"), "from-dev1\n")
-        self.assertEqual((dev2_wt / "shared.txt").read_text(encoding="utf-8"), "from-dev2\n")
+        self.assertEqual((wt_a / "shared.txt").read_text(encoding="utf-8"), "from-team-a\n")
+        self.assertEqual((wt_b / "shared.txt").read_text(encoding="utf-8"), "from-team-b\n")
         self.assertEqual((ext_repo / "shared.txt").read_text(encoding="utf-8"), "base-content\n")
 
         with mock.patch.dict(os.environ, self._agy_env()):
-            stopped = self.core.stop_team("wt-pod")
-        self.assertEqual(len(stopped["removed_worktrees"]), 3)
-        self.assertEqual(stopped["preserved_dirty_worktrees"], [])
-        self.assertEqual(stopped["worktree_errors"], {})
-        self.assertFalse(wt_base.exists())
+            stopped_a = self.core.stop_team("team-a")
+        self.assertEqual(len(stopped_a["removed_worktrees"]), 1)
+        self.assertEqual(stopped_a["removed_worktrees"][0]["team_slug"], "team-a")
+        self.assertEqual(stopped_a["preserved_dirty_worktrees"], [])
+        self.assertEqual(stopped_a["worktree_errors"], {})
+        self.assertFalse(wt_a.exists())
+        # Sibling team-b worktree remains intact!
+        self.assertTrue(wt_b.is_dir())
+        with mock.patch.dict(os.environ, self._agy_env()):
+            stopped_b = self.core.stop_team("team-b")
+        self.assertEqual(len(stopped_b["removed_worktrees"]), 1)
+        self.assertFalse(wt_b.exists())
 
     def test_ac5_all_six_harnesses_local_hq_and_monorepo_subpath(self) -> None:
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         import threading
 
-        # 1) External monorepo subpath for claude-code, opencode, pi, dsh, codex, antigravity
+        # 1) External monorepo subpath for claude-code, opencode, pi, dsh, codex (rw + ro), antigravity
         mono_repo = self._init_git_repo(Path(self.tmp.name) / "mono", subdirs=["packages/app"])
         subpath_dir = mono_repo / "packages" / "app"
 
@@ -3930,6 +3941,7 @@ class TestWorktreeIsolation(unittest.TestCase):
             self.core.add_role("six-h", "pi", "Pi", "Pi role", harness="pi", model="inherit")
             self.core.add_role("six-h", "ds", "Dsh", "Dsh role", harness="dsh", model="inherit")
             self.core.add_role("six-h", "cx", "Codex", "Codex role", harness="codex", model="inherit")
+            self.core.add_role("six-h", "qa", "QA", "Read-only Codex QA", harness="codex", model="inherit", write_tools=False)
 
             env = {
                 **self._agy_env(),
@@ -3943,41 +3955,50 @@ class TestWorktreeIsolation(unittest.TestCase):
                 res = self.core.spawn_team("six-h")
                 self.assertEqual(res["harness"], "mixed")
 
-                wt_base = (self.root / "ultron" / "core" / ".runtime" / "worktrees" / "six-h").resolve()
+                wt_team = (self.root / "ultron" / "core" / ".runtime" / "worktrees" / "six-h").resolve()
+                eff_subpath = str(wt_team / "packages" / "app")
                 git_common_dir = str((mono_repo / ".git").resolve())
 
                 # Antigravity role_context & initial prompt
                 agy_ctx = (self.root / "ultron" / "hive" / "six-h" / "roles" / "lead" / ROLE_CONTEXT_FILENAME).read_text(encoding="utf-8")
-                self.assertIn(str(wt_base / "lead" / "packages" / "app"), agy_ctx)
-                self.assertIn("ultron/six-h/lead", agy_ctx)
+                self.assertIn(eff_subpath, agy_ctx)
+                self.assertIn("ultron/six-h", agy_ctx)
 
                 # Claude Code --add-dir and cwd == role_dir
                 cc_calls = [json.loads(ln) for ln in self.claude_log.read_text(encoding="utf-8").splitlines() if ln.strip()]
                 bg_calls = [c for c in cc_calls if c["args"] and c["args"][0] == "--bg"]
                 self.assertEqual(len(bg_calls), 1)
-                self.assertIn(f"--add-dir={wt_base / 'cc' / 'packages' / 'app'}", bg_calls[0]["args"])
+                self.assertIn(f"--add-dir={eff_subpath}", bg_calls[0]["args"])
                 self.assertEqual(bg_calls[0]["cwd"], str((self.root / "ultron" / "hive" / "six-h" / "roles" / "cc").resolve()))
 
                 # OpenCode directory query param
-                self.assertEqual(oc_dirs, [str(wt_base / "oc" / "packages" / "app")])
+                self.assertEqual(oc_dirs, [eff_subpath])
 
                 # Pi, Dsh, Codex meta.json cwd + add_dirs (including git_common_dir for external repo)
                 sessions = json.loads((self.root / "ultron" / "core" / ".runtime" / "sessions.json").read_text(encoding="utf-8"))
                 tw_dir = self.root / "ultron" / "core" / ".runtime" / "turn_workers"
 
                 pi_meta = json.loads((tw_dir / sessions["agents"]["six-h/pi"]["session_id"] / "meta.json").read_text(encoding="utf-8"))
-                self.assertEqual(pi_meta["cwd"], str(wt_base / "pi" / "packages" / "app"))
+                self.assertEqual(pi_meta["cwd"], eff_subpath)
 
                 dsh_meta = json.loads((tw_dir / sessions["agents"]["six-h/ds"]["session_id"] / "meta.json").read_text(encoding="utf-8"))
-                self.assertEqual(dsh_meta["cwd"], str(wt_base / "ds" / "packages" / "app"))
+                self.assertEqual(dsh_meta["cwd"], eff_subpath)
                 self.assertIn(str(self.root.resolve()), dsh_meta["boot_cmd"])
                 self.assertIn(git_common_dir, dsh_meta["boot_cmd"])
 
                 cx_meta = json.loads((tw_dir / sessions["agents"]["six-h/cx"]["session_id"] / "meta.json").read_text(encoding="utf-8"))
-                self.assertEqual(cx_meta["cwd"], str(wt_base / "cx" / "packages" / "app"))
+                self.assertEqual(cx_meta["cwd"], eff_subpath)
                 self.assertIn("-C", cx_meta["boot_cmd"])
                 self.assertIn(str(self.root.resolve()), cx_meta["boot_cmd"])
                 self.assertIn(git_common_dir, cx_meta["boot_cmd"])
+
+                # Read-only Codex QA: role_context points to team worktree, but write sandbox stays pinned to ultron_root
+                qa_meta = json.loads((tw_dir / sessions["agents"]["six-h/qa"]["session_id"] / "meta.json").read_text(encoding="utf-8"))
+                self.assertEqual(qa_meta["cwd"], str(self.root.resolve()))
+                self.assertNotIn(git_common_dir, qa_meta["boot_cmd"])
+                qa_ctx = (self.root / "ultron" / "hive" / "six-h" / "roles" / "qa" / ROLE_CONTEXT_FILENAME).read_text(encoding="utf-8")
+                self.assertIn(eff_subpath, qa_ctx)
+                self.assertIn("Auditing the team's isolated Git worktree", qa_ctx)
 
                 self.core.stop_team("six-h")
         finally:
@@ -3996,11 +4017,11 @@ class TestWorktreeIsolation(unittest.TestCase):
         with mock.patch.dict(os.environ, {"ULTRON_DSH_BIN": str(fake_cli)}):
             res_hq = self.core.spawn_team("hq-br")
             self.assertEqual(res_hq["status"], "active")
-            wt_hq = (self.root / "ultron" / "core" / ".runtime" / "worktrees" / "hq-br" / "lead").resolve()
+            wt_hq = (self.root / "ultron" / "core" / ".runtime" / "worktrees" / "hq-br").resolve()
             self.assertTrue(wt_hq.is_dir())
             hq_ctx = (self.root / "ultron" / "hive" / "hq-br" / "roles" / "lead" / ROLE_CONTEXT_FILENAME).read_text(encoding="utf-8")
             self.assertIn(str(wt_hq), hq_ctx)
-            self.assertIn("ultron/hq-br/lead", hq_ctx)
+            self.assertIn("ultron/hq-br", hq_ctx)
             # For local HQ, worktree_repo == ultron_root so .git is not separately added
             sid_hq = res_hq["sessions"][0]["session_id"]
             hq_meta = json.loads((self.root / "ultron" / "core" / ".runtime" / "turn_workers" / sid_hq / "meta.json").read_text(encoding="utf-8"))
@@ -4038,44 +4059,44 @@ class TestWorktreeIsolation(unittest.TestCase):
             slug="reuse-pod", name="Reuse Pod", mission="m",
             workspace_mode="branch", harness="antigravity", target_repo=str(ext_repo),
         )
-        wt_lead = (self.root / "ultron" / "core" / ".runtime" / "worktrees" / "reuse-pod" / "lead").resolve()
+        wt_team = (self.root / "ultron" / "core" / ".runtime" / "worktrees" / "reuse-pod").resolve()
 
         # First spawn + commit + clean teardown -> branch preserved
         with mock.patch.dict(os.environ, self._agy_env()):
             self.core.spawn_team("reuse-pod")
-            (wt_lead / "work.txt").write_text("prior-commit\n", encoding="utf-8")
-            self._git(wt_lead, "add", "work.txt")
-            self._git(wt_lead, "commit", "-m", "save progress")
+            (wt_team / "work.txt").write_text("prior-commit\n", encoding="utf-8")
+            self._git(wt_team, "add", "work.txt")
+            self._git(wt_team, "commit", "-m", "save progress")
             self.core.stop_team("reuse-pod")
-        self.assertFalse(wt_lead.exists())
+        self.assertFalse(wt_team.exists())
 
         # Re-spawn re-attaches to existing branch without losing prior commit
         with mock.patch.dict(os.environ, self._agy_env()):
             self.core.spawn_team("reuse-pod")
-            self.assertTrue((wt_lead / "work.txt").is_file())
-            self.assertEqual((wt_lead / "work.txt").read_text(encoding="utf-8"), "prior-commit\n")
+            self.assertTrue((wt_team / "work.txt").is_file())
+            self.assertEqual((wt_team / "work.txt").read_text(encoding="utf-8"), "prior-commit\n")
             # Leave dirty file -> stop preserves it
-            (wt_lead / "dirty.txt").write_text("keep-me\n", encoding="utf-8")
+            (wt_team / "dirty.txt").write_text("keep-me\n", encoding="utf-8")
             stopped_dirty = self.core.stop_team("reuse-pod")
             self.assertEqual(len(stopped_dirty["preserved_dirty_worktrees"]), 1)
 
             # Collision guard 1: existing worktree_path on disk
             with self.assertRaisesRegex(ValueError, "already exists on disk"):
                 self.core.spawn_team("reuse-pod")
-            self.assertEqual((wt_lead / "dirty.txt").read_text(encoding="utf-8"), "keep-me\n")
+            self.assertEqual((wt_team / "dirty.txt").read_text(encoding="utf-8"), "keep-me\n")
 
         # Clean up dirty worktree manually, then check out the branch elsewhere -> Collision guard 2
-        self._git(ext_repo, "worktree", "remove", "--force", str(wt_lead))
+        self._git(ext_repo, "worktree", "remove", "--force", str(wt_team))
         other_wt = Path(self.tmp.name) / "elsewhere_wt"
-        self._git(ext_repo, "worktree", "add", str(other_wt), "ultron/reuse-pod/lead")
+        self._git(ext_repo, "worktree", "add", str(other_wt), "ultron/reuse-pod")
         with mock.patch.dict(os.environ, self._agy_env()):
             with self.assertRaisesRegex(ValueError, "already checked out"):
                 self.core.spawn_team("reuse-pod")
 
     def test_ac8_atomic_rollback_single_and_mixed_harness(self) -> None:
         ext_repo = self._init_git_repo(Path(self.tmp.name) / "rb_repo")
-        # Pre-create branch for lead so we verify pre-existing branches are preserved while new ones are deleted
-        self._git(ext_repo, "branch", "ultron/rb-single/lead")
+        # Pre-create branch for rb-single so we verify pre-existing branches are preserved on rollback
+        self._git(ext_repo, "branch", "ultron/rb-single")
 
         self.core.create_team(
             slug="rb-single", name="Rollback Single", mission="m",
@@ -4091,12 +4112,11 @@ class TestWorktreeIsolation(unittest.TestCase):
         self.assertFalse((self.root / "ultron" / "core" / ".runtime" / "worktrees" / "rb-single").exists())
         wt_list = self._git(ext_repo, "worktree", "list", "--porcelain").stdout
         self.assertNotIn("rb-single", wt_list)
-        # Newly created branch for dev was deleted; pre-existing branch for lead was preserved!
-        branches = self._git(ext_repo, "branch", "--list", "ultron/rb-single/*").stdout
-        self.assertIn("ultron/rb-single/lead", branches)
-        self.assertNotIn("ultron/rb-single/dev", branches)
+        # Pre-existing branch ultron/rb-single was preserved!
+        branches = self._git(ext_repo, "branch", "--list", "ultron/rb-single").stdout
+        self.assertIn("ultron/rb-single", branches)
 
-        # Mixed-harness rollback: claude-code lead succeeds, antigravity dev fails
+        # Mixed-harness rollback: claude-code lead succeeds, antigravity dev fails -> newly created branch deleted
         self.core.create_team(
             slug="rb-mixed", name="Rollback Mixed", mission="m",
             workspace_mode="branch", harness="claude-code", target_repo=str(ext_repo),
@@ -4111,7 +4131,7 @@ class TestWorktreeIsolation(unittest.TestCase):
                 self.core.spawn_team("rb-mixed")
         self.assertEqual(self.core.get_team("rb-mixed")["status"], "disabled")
         self.assertFalse((self.root / "ultron" / "core" / ".runtime" / "worktrees" / "rb-mixed").exists())
-        self.assertEqual(self._git(ext_repo, "branch", "--list", "ultron/rb-mixed/*").stdout.strip(), "")
+        self.assertEqual(self._git(ext_repo, "branch", "--list", "ultron/rb-mixed").stdout.strip(), "")
 
     def test_ac9_ac10_cascade_clean_teardown_dirty_preservation_and_force_cli(self) -> None:
         ext_repo = self._init_git_repo(Path(self.tmp.name) / "td_repo")
@@ -4124,12 +4144,12 @@ class TestWorktreeIsolation(unittest.TestCase):
             workspace_mode="branch", harness="antigravity", target_repo=str(ext_repo),
         )
 
-        # AC-9: Clean cascade teardown removes both worktrees and keeps branches + commits
+        # AC-9: Clean cascade teardown removes both team worktrees and keeps branches + commits
         with mock.patch.dict(os.environ, self._agy_env()):
             self.core.spawn_team("parent-wt")
             self.core.spawn_team("child-wt")
-            p_wt = (self.root / "ultron" / "core" / ".runtime" / "worktrees" / "parent-wt" / "lead").resolve()
-            c_wt = (self.root / "ultron" / "core" / ".runtime" / "worktrees" / "child-wt" / "lead").resolve()
+            p_wt = (self.root / "ultron" / "core" / ".runtime" / "worktrees" / "parent-wt").resolve()
+            c_wt = (self.root / "ultron" / "core" / ".runtime" / "worktrees" / "child-wt").resolve()
             (p_wt / "p.txt").write_text("p-commit\n", encoding="utf-8")
             self._git(p_wt, "add", "p.txt")
             self._git(p_wt, "commit", "-m", "parent commit")
@@ -4140,12 +4160,16 @@ class TestWorktreeIsolation(unittest.TestCase):
             stopped = self.core.stop_team("parent-wt", cascade=True)
             self.assertEqual(stopped["status"], "disabled")
             self.assertEqual(len(stopped["removed_worktrees"]), 2)
+            self.assertEqual(
+                sorted(w["team_slug"] for w in stopped["removed_worktrees"]),
+                ["child-wt", "parent-wt"],
+            )
             self.assertEqual(stopped["preserved_dirty_worktrees"], [])
             self.assertFalse(p_wt.exists())
             self.assertFalse(c_wt.exists())
             # Branches and commits preserved
-            self.assertIn("parent commit", self._git(ext_repo, "log", "-1", "--oneline", "ultron/parent-wt/lead").stdout)
-            self.assertIn("child commit", self._git(ext_repo, "log", "-1", "--oneline", "ultron/child-wt/lead").stdout)
+            self.assertIn("parent commit", self._git(ext_repo, "log", "-1", "--oneline", "ultron/parent-wt").stdout)
+            self.assertIn("child commit", self._git(ext_repo, "log", "-1", "--oneline", "ultron/child-wt").stdout)
 
         # AC-10: Dirty worktree preservation (uncommitted + untracked) & CLI --force-worktree
         self.core.create_team(
@@ -4153,31 +4177,27 @@ class TestWorktreeIsolation(unittest.TestCase):
             workspace_mode="branch", harness="antigravity", target_repo=str(ext_repo),
         )
         self.core.add_role("dirty-pod", "dev1", "Dev 1", "Code")
-        self.core.add_role("dirty-pod", "dev2", "Dev 2", "Code")
-        wt_root = (self.root / "ultron" / "core" / ".runtime" / "worktrees" / "dirty-pod").resolve()
+        self.core.add_role("dirty-pod", "qa", "QA", "Audit", write_tools=False)
+        wt_team = (self.root / "ultron" / "core" / ".runtime" / "worktrees" / "dirty-pod").resolve()
 
         with mock.patch.dict(os.environ, self._agy_env()):
             self.core.spawn_team("dirty-pod")
-            # lead stays clean; dev1 has modified tracked file; dev2 has untracked file
-            (wt_root / "dev1" / "shared.txt").write_text("uncommitted-edit\n", encoding="utf-8")
-            (wt_root / "dev2" / "untracked.txt").write_text("new-untracked\n", encoding="utf-8")
+            (wt_team / "shared.txt").write_text("uncommitted-edit\n", encoding="utf-8")
+            (wt_team / "untracked.txt").write_text("new-untracked\n", encoding="utf-8")
 
             out, err = io.StringIO(), io.StringIO()
             with redirect_stdout(out), redirect_stderr(err):
                 rc = ultron_main(["--root", str(self.root), "stop-team", "dirty-pod"])
             self.assertEqual(rc, 0)
-            self.assertIn("Preserved dirty worktree", out.getvalue())
-            self.assertIn("dirty-pod/dev1", out.getvalue())
-            self.assertIn("dirty-pod/dev2", out.getvalue())
-            self.assertFalse((wt_root / "lead").exists())
-            self.assertEqual((wt_root / "dev1" / "shared.txt").read_text(encoding="utf-8"), "uncommitted-edit\n")
-            self.assertEqual((wt_root / "dev2" / "untracked.txt").read_text(encoding="utf-8"), "new-untracked\n")
+            self.assertEqual(out.getvalue().count("Preserved dirty worktree"), 1)
+            self.assertIn("team 'dirty-pod'", out.getvalue())
+            self.assertEqual((wt_team / "shared.txt").read_text(encoding="utf-8"), "uncommitted-edit\n")
+            self.assertEqual((wt_team / "untracked.txt").read_text(encoding="utf-8"), "new-untracked\n")
 
-            # sessions.json cleared lead's worktree_* keys but preserved dev1/dev2 until removed
+            # sessions.json preserved worktree_* keys until removed
             sess_mid = json.loads((self.root / "ultron" / "core" / ".runtime" / "sessions.json").read_text(encoding="utf-8"))
-            self.assertNotIn("worktree_path", sess_mid["agents"]["dirty-pod/lead"])
-            self.assertIn("worktree_path", sess_mid["agents"]["dirty-pod/dev1"])
-            self.assertIn("worktree_path", sess_mid["agents"]["dirty-pod/dev2"])
+            for r_slug in ("lead", "dev1", "qa"):
+                self.assertIn("worktree_path", sess_mid["agents"][f"dirty-pod/{r_slug}"])
             self.core.verify()
 
             # Follow the CLI hint directly: re-run stop-team --force-worktree without manual git worktree remove
@@ -4188,20 +4208,20 @@ class TestWorktreeIsolation(unittest.TestCase):
             payload_r = json.loads(out_r.getvalue())
             self.assertEqual(payload_r["preserved_dirty_worktrees"], [])
             self.assertEqual(
-                sorted(w["agent_id"] for w in payload_r["removed_worktrees"] if w.get("forced")),
-                ["dirty-pod/dev1", "dirty-pod/dev2"],
+                [w["team_slug"] for w in payload_r["removed_worktrees"] if w.get("forced")],
+                ["dirty-pod"],
             )
-            self.assertFalse(wt_root.exists())
+            self.assertFalse(wt_team.exists())
             sess_after = json.loads((self.root / "ultron" / "core" / ".runtime" / "sessions.json").read_text(encoding="utf-8"))
-            self.assertNotIn("worktree_path", sess_after["agents"]["dirty-pod/dev1"])
-            self.assertNotIn("worktree_path", sess_after["agents"]["dirty-pod/dev2"])
+            for r_slug in ("lead", "dev1", "qa"):
+                self.assertNotIn("worktree_path", sess_after["agents"][f"dirty-pod/{r_slug}"])
 
             # Single-shot --force-worktree on active dirty team still keeps branch + committed work
             self.core.spawn_team("dirty-pod")
-            (wt_root / "dev1" / "kept.txt").write_text("committed\n", encoding="utf-8")
-            self._git(wt_root / "dev1", "add", "kept.txt")
-            self._git(wt_root / "dev1", "commit", "-m", "dev1 committed")
-            (wt_root / "dev1" / "scratch.txt").write_text("dirty-scratch\n", encoding="utf-8")
+            (wt_team / "kept.txt").write_text("committed\n", encoding="utf-8")
+            self._git(wt_team, "add", "kept.txt")
+            self._git(wt_team, "commit", "-m", "team committed")
+            (wt_team / "scratch.txt").write_text("dirty-scratch\n", encoding="utf-8")
 
             out_f, err_f = io.StringIO(), io.StringIO()
             with redirect_stdout(out_f), redirect_stderr(err_f):
@@ -4209,12 +4229,12 @@ class TestWorktreeIsolation(unittest.TestCase):
             self.assertEqual(rc_f, 0)
             payload = json.loads(out_f.getvalue())
             self.assertEqual(payload["preserved_dirty_worktrees"], [])
-            self.assertEqual(len(payload["removed_worktrees"]), 3)
-            forced_entries = [w for w in payload["removed_worktrees"] if w.get("forced")]
-            self.assertEqual([w["agent_id"] for w in forced_entries], ["dirty-pod/dev1"])
-            self.assertFalse(wt_root.exists())
+            self.assertEqual(len(payload["removed_worktrees"]), 1)
+            self.assertTrue(payload["removed_worktrees"][0].get("forced"))
+            self.assertEqual(payload["removed_worktrees"][0]["team_slug"], "dirty-pod")
+            self.assertFalse(wt_team.exists())
             # Branch and its committed work still exist in Git
-            self.assertIn("dev1 committed", self._git(ext_repo, "log", "-1", "--oneline", "ultron/dirty-pod/dev1").stdout)
+            self.assertIn("team committed", self._git(ext_repo, "log", "-1", "--oneline", "ultron/dirty-pod").stdout)
 
 
 if __name__ == "__main__":
