@@ -657,6 +657,31 @@ class HarnessAdapter:
     def routing_summary(self, core: "UltronCore", ctx: Mapping[str, Any]) -> str:
         return ctx["routing_summary"] + (self.read_only_note(core) if ctx["read_only"] else "")
 
+    @staticmethod
+    def worktree_notice(ctx: Mapping[str, Any]) -> str:
+        wt_path = ctx.get("worktree_path")
+        wt_branch = ctx.get("worktree_branch")
+        if not wt_path:
+            return ""
+        return (
+            f"\n  - **Isolated Git Worktree (`workspace_mode: branch`):** "
+            f"Working in an isolated Git worktree at `{wt_path}` on branch `{wt_branch}`. "
+            f"All file edits, builds, tests, and commits belong in this worktree."
+        )
+
+
+def _role_worktrees_from_specs(specs: List[Dict[str, Any]]) -> Dict[str, Dict[str, str]]:
+    out: Dict[str, Dict[str, str]] = {}
+    for sp in specs:
+        wt_path = str(sp.get("worktree_path") or "").strip()
+        if wt_path:
+            out[sp["role"]] = {
+                "worktree_path": wt_path,
+                "worktree_branch": str(sp.get("worktree_branch") or "").strip(),
+                "worktree_repo": str(sp.get("worktree_repo") or "").strip(),
+            }
+    return out
+
 
 class AntigravityAdapter(HarnessAdapter):
     name = "antigravity"
@@ -666,10 +691,6 @@ class AntigravityAdapter(HarnessAdapter):
     launches_from_cli = True
 
     def preflight_spawn(self, team: Mapping[str, Any], specs: List[Dict[str, Any]]) -> None:
-        if team["workspace_mode"] == "branch":
-            raise ValueError(
-                f"Team '{team['slug']}' uses workspace_mode 'branch', which Antigravity CLI spawning (`agentapi new-conversation`) does not support."
-            )
         self.live_daemon_env()
 
     def launch_roles(
@@ -720,7 +741,13 @@ class AntigravityAdapter(HarnessAdapter):
     def spawn(self, core: "UltronCore", team: Mapping[str, Any], specs: List[Dict[str, Any]]) -> Dict[str, Any]:
         self.preflight_spawn(team, specs)
         addresses, session_ids, summaries = self.launch_roles(core, team, specs)
-        core.activate_team(team["slug"], addresses, session_ids=session_ids, harness=self.name)
+        core.activate_team(
+            team["slug"],
+            addresses,
+            session_ids=session_ids,
+            harness=self.name,
+            role_worktrees=_role_worktrees_from_specs(specs),
+        )
         return {
             "harness": self.name,
             "team_slug": team["slug"],
@@ -840,6 +867,7 @@ class AntigravityAdapter(HarnessAdapter):
             f"  - Run all project build, test, and Git commands inside the target repository: `cd \"{repo_abs}\" && <command>`.\n"
             f"  - Pass absolute paths under `{repo_abs}/...` when calling `read_file`, `edit_file`, `write_file`, `grep_search`, or `find_by_name` on project files.\n"
             f"{guidelines_note}"
+            f"{self.worktree_notice(ctx)}"
         )
 
     def build_spec(self, core: "UltronCore", ctx: Mapping[str, Any]) -> Dict[str, Any]:
@@ -1006,10 +1034,6 @@ class ClaudeCodeAdapter(HarnessAdapter):
         return {"harness": self.name, "agents": results, "next_steps": []}
 
     def preflight_spawn(self, team: Mapping[str, Any], specs: List[Dict[str, Any]]) -> None:
-        if team["workspace_mode"] == "branch":
-            raise ValueError(
-                f"Team '{team['slug']}' uses workspace_mode 'branch', which the claude-code harness does not support yet."
-            )
         for sp in specs:
             role_dir = Path(sp["role_dir"])
             self.refuse_suppressing_memory_files(role_dir)
@@ -1094,7 +1118,8 @@ class ClaudeCodeAdapter(HarnessAdapter):
 
         was_archived = bool(team.get("archived", False))
         addresses = {sp["role"]: sp["session_name"] for sp in specs}
-        core.activate_team(team["slug"], addresses, harness=self.name)
+        role_worktrees = _role_worktrees_from_specs(specs)
+        core.activate_team(team["slug"], addresses, harness=self.name, role_worktrees=role_worktrees)
         launched: Dict[str, str] = {}
         for sp in specs:
             cmd = [self.claude_bin(), "--bg", sp["initial_prompt"], "-n", sp["session_name"],
@@ -1117,7 +1142,13 @@ class ClaudeCodeAdapter(HarnessAdapter):
                 )
             launched[sp["role"]] = match.group(1)
 
-        team_after = core.activate_team(team["slug"], addresses, session_ids=launched, harness=self.name)
+        team_after = core.activate_team(
+            team["slug"],
+            addresses,
+            session_ids=launched,
+            harness=self.name,
+            role_worktrees=role_worktrees,
+        )
         return {
             "harness": self.name,
             "team_slug": team["slug"],
@@ -1186,6 +1217,7 @@ class ClaudeCodeAdapter(HarnessAdapter):
             f"  - Run all project build, test, and Git commands inside the target repository: `cd \"{repo_abs}\" && <command>`.\n"
             f"  - Pass absolute paths under `{repo_abs}/...` to `{t['read']}`, `{t['edit']}`, `{t['write']}`, `{t['grep']}` and `{t['find']}`.\n"
             f"{guidelines_note}"
+            f"{self.worktree_notice(ctx)}"
         )
 
     def build_spec(self, core: "UltronCore", ctx: Mapping[str, Any]) -> Dict[str, Any]:
@@ -1322,10 +1354,6 @@ class OpenCodeAdapter(HarnessAdapter):
             return str(exc)
 
     def preflight_spawn(self, team: Mapping[str, Any], specs: List[Dict[str, Any]]) -> None:
-        if team["workspace_mode"] == "branch":
-            raise ValueError(
-                f"Team '{team['slug']}' uses workspace_mode 'branch', which the opencode harness does not support yet."
-            )
         for sp in specs:
             resolve_opencode_model(sp["model"])
         self.check_health()
@@ -1425,7 +1453,13 @@ class OpenCodeAdapter(HarnessAdapter):
     def spawn(self, core: "UltronCore", team: Mapping[str, Any], specs: List[Dict[str, Any]]) -> Dict[str, Any]:
         self.preflight_spawn(team, specs)
         addresses, session_ids, summaries = self.launch_roles(core, team, specs)
-        core.activate_team(team["slug"], addresses, session_ids=session_ids, harness=self.name)
+        core.activate_team(
+            team["slug"],
+            addresses,
+            session_ids=session_ids,
+            harness=self.name,
+            role_worktrees=_role_worktrees_from_specs(specs),
+        )
         return {
             "harness": self.name,
             "team_slug": team["slug"],
@@ -1530,6 +1564,7 @@ class OpenCodeAdapter(HarnessAdapter):
             f"  - Run all project build, test, and Git commands inside the target repository: `cd \"{repo_abs}\" && <command>`.\n"
             f"  - Pass absolute paths under `{repo_abs}/...` to `{t['read']}`, `{t['edit']}`, `{t['write']}`, `{t['grep']}` and `{t['find']}`.\n"
             f"{guidelines_note}"
+            f"{self.worktree_notice(ctx)}"
         )
 
     def build_spec(self, core: "UltronCore", ctx: Mapping[str, Any]) -> Dict[str, Any]:
@@ -1911,6 +1946,7 @@ class QueuedTurnAdapter(HarnessAdapter):
                 f"your working directory (`cwd`) for code edits, builds, and tests. "
                 f"ULTRON HQ (`{core.repo_root}`) holds the Hive registry and message board; "
                 f"always invoke `{self.core_cmd(core)}` for board operations."
+                f"{self.worktree_notice(ctx)}"
             )
         return (
             f"- **Target Repository:** `{core.repo_root}` (ULTRON HQ itself — "
@@ -2039,6 +2075,7 @@ class QueuedTurnAdapter(HarnessAdapter):
             addresses,
             harness=self.name,
             session_ids=session_ids,
+            role_worktrees=_role_worktrees_from_specs(specs),
         )
         return {
             "harness": self.name,
@@ -2310,6 +2347,15 @@ class DshAdapter(QueuedTurnAdapter):
         else:
             effective_cwd = repo_abs or ultron_root
             add_dirs = [ultron_root] if (repo_abs and repo_abs != ultron_root) else []
+            wt_repo = ctx.get("worktree_repo")
+            wt_gcd = ctx.get("worktree_git_common_dir")
+            if (
+                wt_repo
+                and wt_gcd
+                and str(Path(wt_repo).resolve()) != str(core.repo_root.resolve())
+                and wt_gcd not in add_dirs
+            ):
+                add_dirs.append(str(wt_gcd))
 
         boot_prompt = (
             f"You are online as `{ctx['agent_id']}` ({r['title']}) on team `{ctx['team_slug']}`.\n"
@@ -2428,6 +2474,15 @@ class CodexAdapter(QueuedTurnAdapter):
         else:
             effective_cwd = repo_abs or ultron_root
             add_dirs = [ultron_root] if (repo_abs and repo_abs != ultron_root) else []
+            wt_repo = ctx.get("worktree_repo")
+            wt_gcd = ctx.get("worktree_git_common_dir")
+            if (
+                wt_repo
+                and wt_gcd
+                and str(Path(wt_repo).resolve()) != str(core.repo_root.resolve())
+                and wt_gcd not in add_dirs
+            ):
+                add_dirs.append(str(wt_gcd))
 
         boot_prompt = (
             f"You are online as `{ctx['agent_id']}` ({r['title']}) on team `{ctx['team_slug']}`.\n"
@@ -4420,6 +4475,7 @@ class UltronCore:
         role: Optional[str] = None,
         mission_brief: str = "",
         harness: Optional[str] = None,
+        worktree_overrides: Optional[Mapping[str, Mapping[str, Any]]] = None,
     ) -> List[Dict[str, Any]]:
         clean_team = validate_slug(team_slug, "team slug")
         clean_role = validate_role_slug(role) if role else None
@@ -4512,29 +4568,45 @@ class UltronCore:
                     f"- **Strict External Boundary:** Never doorbell external teams or `{PRIME_ID}` directly."
                 )
 
+            wt = worktree_overrides.get(r_slug) if worktree_overrides else None
+            if wt:
+                effective_target_abs = str(wt["effective_target_abs"])
+                effective_target_repo = r.get("target_repo") or effective_target_abs
+            else:
+                effective_target_abs = r.get("target_repo_abs") or ""
+                effective_target_repo = r.get("target_repo") or ""
+
             role_adapter = harness_adapter(r.get("raw_harness") or default_harness)
-            spec = role_adapter.build_spec(
-                self,
-                {
-                    "agent_id": aid,
-                    "role": r,
-                    "team": team,
-                    "team_slug": clean_team,
-                    "layer": layer,
-                    "lineage_display": lineage_display,
-                    "role_dir": role_dir,
-                    "role_workspace_rel": role_ws_rel,
-                    "role_charter": role_charter,
-                    "inherited_charters": inherited_charters,
-                    "project_decisions_block": project_decisions_block,
-                    "routing_summary": routing_summary,
-                    "read_only": not bool(r["write_tools"]),
-                    "target_repo": r.get("target_repo") or "",
-                    "target_repo_abs": r.get("target_repo_abs") or "",
-                    "mission_brief": mission_brief.strip(),
-                    "team_is_mixed": team_is_mixed,
-                },
-            )
+            ctx: Dict[str, Any] = {
+                "agent_id": aid,
+                "role": r,
+                "team": team,
+                "team_slug": clean_team,
+                "layer": layer,
+                "lineage_display": lineage_display,
+                "role_dir": role_dir,
+                "role_workspace_rel": role_ws_rel,
+                "role_charter": role_charter,
+                "inherited_charters": inherited_charters,
+                "project_decisions_block": project_decisions_block,
+                "routing_summary": routing_summary,
+                "read_only": not bool(r["write_tools"]),
+                "target_repo": effective_target_repo,
+                "target_repo_abs": effective_target_abs,
+                "mission_brief": mission_brief.strip(),
+                "team_is_mixed": team_is_mixed,
+            }
+            if wt:
+                ctx["worktree_path"] = str(wt["worktree_path"])
+                ctx["worktree_branch"] = str(wt["worktree_branch"])
+                ctx["worktree_repo"] = str(wt["worktree_repo"])
+                if wt.get("git_common_dir"):
+                    ctx["worktree_git_common_dir"] = str(wt["git_common_dir"])
+            spec = role_adapter.build_spec(self, ctx)
+            if wt:
+                spec["worktree_path"] = str(wt["worktree_path"])
+                spec["worktree_branch"] = str(wt["worktree_branch"])
+                spec["worktree_repo"] = str(wt["worktree_repo"])
             if team_is_mixed:
                 spec["harness"] = role_adapter.name
             specs.append(spec)
@@ -4603,6 +4675,7 @@ class UltronCore:
         session_ids: Optional[Mapping[str, str]] = None,
         harness: str = "",
         role_harnesses: Optional[Mapping[str, str]] = None,
+        role_worktrees: Optional[Mapping[str, Mapping[str, str]]] = None,
     ) -> Dict[str, Any]:
         clean_team = validate_slug(team_slug, "team slug")
         if not role_uuids:
@@ -4684,10 +4757,285 @@ class UltronCore:
                     entry["harness"] = r_harness
                 if r_harness == "antigravity":
                     entry["swarm_name"] = swarm_name_for(f"{clean_team}/{r_slug}")
+                if role_worktrees and r_slug in role_worktrees:
+                    wt_meta = role_worktrees[r_slug]
+                    if wt_meta.get("worktree_path"):
+                        entry["worktree_path"] = str(wt_meta["worktree_path"])
+                    if wt_meta.get("worktree_branch"):
+                        entry["worktree_branch"] = str(wt_meta["worktree_branch"])
+                    if wt_meta.get("worktree_repo"):
+                        entry["worktree_repo"] = str(wt_meta["worktree_repo"])
                 sessions["agents"][f"{clean_team}/{r_slug}"] = entry
             self._write_sessions_unlocked(sessions)
             teams_after, _, _ = self._scan_state_unlocked()
             return teams_after[clean_team]
+
+    @staticmethod
+    def _git_run(args: List[str], cwd: Path, timeout: int = 30) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["git", *args],
+            cwd=str(cwd),
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=timeout,
+        )
+
+    def _resolve_role_worktree_plan(self, team: Mapping[str, Any]) -> List[Dict[str, Any]]:
+        clean_team = team["slug"]
+        plan: List[Dict[str, Any]] = []
+        for r in team["roles"]:
+            if not bool(r.get("write_tools", True)):
+                continue
+            r_slug = r["role"]
+            aid = r["agent_id"]
+            raw_target = str(r.get("target_repo_abs") or "").strip()
+            target_dir = Path(raw_target).resolve() if raw_target else self.repo_root.resolve()
+            if not target_dir.is_dir():
+                raise ValueError(
+                    f"Cannot provision branch worktree for '{aid}': target directory '{target_dir}' does not exist."
+                )
+            top_res = self._git_run(["rev-parse", "--show-toplevel"], cwd=target_dir)
+            if top_res.returncode != 0 or not top_res.stdout.strip():
+                raise ValueError(
+                    f"Cannot provision branch worktree for '{aid}': '{target_dir}' is not inside a Git repository."
+                )
+            worktree_repo = Path(top_res.stdout.strip()).resolve()
+            head_res = self._git_run(["rev-parse", "--verify", "HEAD"], cwd=worktree_repo)
+            if head_res.returncode != 0:
+                raise ValueError(
+                    f"Cannot provision branch worktree for '{aid}': Git repository '{worktree_repo}' has no commits (unborn HEAD)."
+                )
+            subpath = target_dir.relative_to(worktree_repo)
+            worktree_path = (self.runtime_dir / "worktrees" / clean_team / r_slug).resolve()
+            effective_target_abs = (worktree_path / subpath) if subpath != Path(".") else worktree_path
+            branch = f"ultron/{clean_team}/{r_slug}"
+            gcd_res = self._git_run(["rev-parse", "--git-common-dir"], cwd=worktree_repo)
+            raw_gcd = gcd_res.stdout.strip() if gcd_res.returncode == 0 and gcd_res.stdout.strip() else ".git"
+            gcd_path = Path(raw_gcd)
+            git_common_dir = str(gcd_path.resolve() if gcd_path.is_absolute() else (worktree_repo / gcd_path).resolve())
+            plan.append({
+                "agent_id": aid,
+                "role": r_slug,
+                "worktree_path": str(worktree_path),
+                "effective_target_abs": str(effective_target_abs),
+                "worktree_branch": branch,
+                "worktree_repo": str(worktree_repo),
+                "git_common_dir": git_common_dir,
+            })
+        return plan
+
+    def _preflight_worktrees(self, team: Mapping[str, Any]) -> List[Dict[str, Any]]:
+        if not shutil.which("git"):
+            raise RuntimeError("git executable not found in PATH; required for workspace_mode='branch'.")
+        plan = self._resolve_role_worktree_plan(team)
+        checked_out_cache: Dict[str, Dict[str, str]] = {}
+        for item in plan:
+            aid = item["agent_id"]
+            wt_path = Path(item["worktree_path"])
+            wt_repo_str = item["worktree_repo"]
+            wt_repo = Path(wt_repo_str)
+            branch = item["worktree_branch"]
+            if wt_path.exists():
+                raise ValueError(
+                    f"Cannot provision branch worktree for '{aid}': worktree path '{wt_path}' already exists on disk. "
+                    f"Clean or remove it first (e.g., from a preserved dirty worktree)."
+                )
+            if wt_repo_str not in checked_out_cache:
+                list_res = self._git_run(["worktree", "list", "--porcelain"], cwd=wt_repo)
+                if list_res.returncode != 0:
+                    raise RuntimeError(
+                        f"git worktree list failed in '{wt_repo}': {(list_res.stderr or list_res.stdout).strip()}"
+                    )
+                branch_to_wt: Dict[str, str] = {}
+                cur_wt = ""
+                for line in list_res.stdout.splitlines():
+                    if line.startswith("worktree "):
+                        cur_wt = line[len("worktree "):].strip()
+                    elif line.startswith("branch "):
+                        ref = line[len("branch "):].strip()
+                        if cur_wt:
+                            branch_to_wt[ref] = cur_wt
+                    elif not line.strip():
+                        cur_wt = ""
+                checked_out_cache[wt_repo_str] = branch_to_wt
+            full_ref = f"refs/heads/{branch}"
+            if full_ref in checked_out_cache[wt_repo_str]:
+                existing_wt = checked_out_cache[wt_repo_str][full_ref]
+                raise ValueError(
+                    f"Cannot provision branch worktree for '{aid}': branch '{branch}' is already checked out at '{existing_wt}'."
+                )
+            ref_res = self._git_run(["show-ref", "--verify", "--quiet", full_ref], cwd=wt_repo)
+            item["branch_exists"] = ref_res.returncode == 0
+        return plan
+
+    def _provision_team_worktrees(self, plan: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+        provisioned: Dict[str, Dict[str, Any]] = {}
+        for item in plan:
+            r_slug = item["role"]
+            wt_path = Path(item["worktree_path"])
+            wt_repo = Path(item["worktree_repo"])
+            branch = item["worktree_branch"]
+            branch_exists = bool(item.get("branch_exists", False))
+            wt_path.parent.mkdir(parents=True, exist_ok=True)
+            if branch_exists:
+                cmd = ["worktree", "add", str(wt_path), branch]
+                branch_created = False
+            else:
+                cmd = ["worktree", "add", "-b", branch, str(wt_path), "HEAD"]
+                branch_created = True
+            res = self._git_run(cmd, cwd=wt_repo, timeout=60)
+            if res.returncode != 0:
+                err_detail = (res.stderr or res.stdout).strip()
+                rb_errors = self._rollback_worktrees(provisioned)
+                raise RuntimeError(
+                    f"Failed to provision git worktree for '{item['agent_id']}' at '{wt_path}' "
+                    f"(branch '{branch}'): {err_detail}"
+                    + (f"; rollback errors: {rb_errors}" if rb_errors else "")
+                )
+            provisioned[r_slug] = {
+                **item,
+                "branch_created": branch_created,
+            }
+        return provisioned
+
+    def _rollback_worktrees(self, provisioned: Mapping[str, Mapping[str, Any]]) -> Dict[str, str]:
+        errors: Dict[str, str] = {}
+        team_dirs: Set[Path] = set()
+        for r_slug, item in provisioned.items():
+            wt_path = Path(item["worktree_path"])
+            wt_repo = Path(item["worktree_repo"])
+            branch = str(item["worktree_branch"])
+            branch_created = bool(item.get("branch_created", False))
+            team_dirs.add(wt_path.parent)
+            role_errs: List[str] = []
+            if wt_path.exists():
+                rm_res = self._git_run(
+                    ["worktree", "remove", "--force", str(wt_path)], cwd=wt_repo, timeout=60
+                )
+                if rm_res.returncode != 0 or wt_path.exists():
+                    try:
+                        if wt_path.exists():
+                            shutil.rmtree(wt_path)
+                    except OSError as exc:
+                        role_errs.append(f"rmtree failed: {exc}")
+                    self._git_run(["worktree", "prune"], cwd=wt_repo, timeout=30)
+            elif wt_repo.is_dir():
+                self._git_run(["worktree", "prune"], cwd=wt_repo, timeout=30)
+            if branch_created and wt_repo.is_dir():
+                br_res = self._git_run(["branch", "-D", branch], cwd=wt_repo, timeout=30)
+                if br_res.returncode != 0:
+                    detail = (br_res.stderr or br_res.stdout).strip()
+                    if "not found" not in detail.lower():
+                        role_errs.append(f"branch -D '{branch}' failed: {detail}")
+            if role_errs:
+                errors[r_slug] = "; ".join(role_errs)
+        for t_dir in team_dirs:
+            try:
+                if t_dir.is_dir() and not any(t_dir.iterdir()):
+                    t_dir.rmdir()
+            except OSError:
+                pass
+        return errors
+
+    def _teardown_team_worktrees(
+        self,
+        teams_affected: List[str],
+        sessions: Mapping[str, Any],
+        skip_agent_ids: Set[str],
+        force_worktree: bool = False,
+    ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Dict[str, str]]:
+        affected_set = set(teams_affected)
+        removed: List[Dict[str, Any]] = []
+        preserved_dirty: List[Dict[str, Any]] = []
+        errors: Dict[str, str] = {}
+        team_dirs: Set[Path] = set()
+        cleared_agent_ids: Set[str] = set()
+
+        for aid, entry in sorted(sessions.get("agents", {}).items()):
+            if aid == PRIME_ID or "/" not in aid:
+                continue
+            t_slug = aid.split("/", 1)[0]
+            if t_slug not in affected_set or aid in skip_agent_ids:
+                continue
+            wt_path_str = str(entry.get("worktree_path") or "").strip()
+            if not wt_path_str:
+                continue
+            wt_branch = str(entry.get("worktree_branch") or "").strip()
+            wt_repo_str = str(entry.get("worktree_repo") or "").strip()
+            wt_path = Path(wt_path_str)
+            wt_repo = Path(wt_repo_str) if wt_repo_str else self.repo_root
+            team_dirs.add(wt_path.parent)
+
+            if not wt_path.exists():
+                if wt_repo.is_dir():
+                    self._git_run(["worktree", "prune"], cwd=wt_repo, timeout=30)
+                cleared_agent_ids.add(aid)
+                continue
+
+            st_res = self._git_run(["status", "--porcelain"], cwd=wt_path, timeout=30)
+            is_clean = st_res.returncode == 0 and not st_res.stdout.strip()
+            if is_clean:
+                rm_res = self._git_run(["worktree", "remove", str(wt_path)], cwd=wt_repo, timeout=60)
+                if rm_res.returncode != 0:
+                    errors[aid] = (rm_res.stderr or rm_res.stdout).strip() or f"git worktree remove exited {rm_res.returncode}"
+                else:
+                    cleared_agent_ids.add(aid)
+                    removed.append({
+                        "agent_id": aid,
+                        "worktree_path": wt_path_str,
+                        "worktree_branch": wt_branch,
+                        "worktree_repo": wt_repo_str,
+                    })
+            else:
+                reason = (
+                    "uncommitted or untracked changes"
+                    if st_res.returncode == 0
+                    else f"git status failed: {(st_res.stderr or st_res.stdout).strip() or f'exit {st_res.returncode}'}"
+                )
+                if force_worktree:
+                    rm_res = self._git_run(["worktree", "remove", "--force", str(wt_path)], cwd=wt_repo, timeout=60)
+                    if rm_res.returncode != 0:
+                        errors[aid] = (rm_res.stderr or rm_res.stdout).strip() or f"git worktree remove --force exited {rm_res.returncode}"
+                    else:
+                        cleared_agent_ids.add(aid)
+                        removed.append({
+                            "agent_id": aid,
+                            "worktree_path": wt_path_str,
+                            "worktree_branch": wt_branch,
+                            "worktree_repo": wt_repo_str,
+                            "forced": True,
+                        })
+                else:
+                    preserved_dirty.append({
+                        "agent_id": aid,
+                        "worktree_path": wt_path_str,
+                        "worktree_branch": wt_branch,
+                        "worktree_repo": wt_repo_str,
+                        "reason": reason,
+                    })
+
+        if cleared_agent_ids:
+            with self._lock(exclusive=True):
+                cur_sessions = self._read_sessions_unlocked()
+                changed = False
+                for aid in cleared_agent_ids:
+                    a_entry = cur_sessions.get("agents", {}).get(aid)
+                    if isinstance(a_entry, dict):
+                        for wt_key in ("worktree_path", "worktree_branch", "worktree_repo"):
+                            if a_entry.pop(wt_key, None) is not None:
+                                changed = True
+                if changed:
+                    self._write_sessions_unlocked(cur_sessions)
+
+        for t_dir in team_dirs:
+            try:
+                if t_dir.is_dir() and not any(t_dir.iterdir()):
+                    t_dir.rmdir()
+            except OSError:
+                pass
+
+        return removed, preserved_dirty, errors
 
     def spawn_team(
         self, team_slug: str, mission_brief: str = "", harness: Optional[str] = None
@@ -4724,12 +5072,7 @@ class UltronCore:
             h_name = role_harness_map[sp["role"]]
             groups.setdefault(h_name, []).append(sp)
 
-        if len(groups) == 1:
-            sole_harness, sole_specs = next(iter(groups.items()))
-            return harness_adapter(sole_harness).spawn(self, team, sole_specs)
-
-        # Mixed-harness single-phase launch:
-        # 1. Preflight ALL involved harnesses before launching any role.
+        # 1. Preflight ALL involved harnesses before any worktree or session side effects.
         ordered_harnesses = sorted(
             groups.keys(),
             key=lambda h: (0 if any(sp["role"] == "lead" for sp in groups[h]) else 1, h),
@@ -4737,7 +5080,46 @@ class UltronCore:
         for h_name in ordered_harnesses:
             harness_adapter(h_name).preflight_spawn(team, groups[h_name])
 
-        # 2. Launch each harness group, rolling back all already-launched groups on error.
+        # 2. If workspace_mode == "branch", preflight & provision worktrees, then re-render specs.
+        provisioned: Dict[str, Dict[str, Any]] = {}
+        if team["workspace_mode"] == "branch":
+            wt_plan = self._preflight_worktrees(team)
+            provisioned = self._provision_team_worktrees(wt_plan)
+            specs = self.render_spawn(
+                clean_team,
+                mission_brief=mission_brief,
+                harness=default_harness,
+                worktree_overrides=provisioned,
+            )
+            groups = {}
+            for sp in specs:
+                h_name = role_harness_map[sp["role"]]
+                groups.setdefault(h_name, []).append(sp)
+
+        def _attach_worktree_summaries(res_dict: Dict[str, Any]) -> Dict[str, Any]:
+            if provisioned:
+                by_aid = {f"{clean_team}/{r_slug}": wt for r_slug, wt in provisioned.items()}
+                for sess in res_dict.get("sessions") or []:
+                    wt = by_aid.get(sess.get("agent_id", ""))
+                    if wt:
+                        sess["worktree_path"] = wt["worktree_path"]
+                        sess["worktree_branch"] = wt["worktree_branch"]
+            return res_dict
+
+        if len(groups) == 1:
+            sole_harness, sole_specs = next(iter(groups.items()))
+            try:
+                res = harness_adapter(sole_harness).spawn(self, team, sole_specs)
+            except Exception as exc:
+                if provisioned:
+                    wt_rb_errors = self._rollback_worktrees(provisioned)
+                    if wt_rb_errors:
+                        raise RuntimeError(f"{exc}; worktree rollback errors: {wt_rb_errors}") from exc
+                raise
+            return _attach_worktree_summaries(res)
+
+        # Mixed-harness single-phase launch:
+        # Launch each harness group, rolling back all already-launched groups and worktrees on error.
         all_addresses: Dict[str, str] = {}
         all_session_ids: Dict[str, str] = {}
         all_role_harnesses: Dict[str, str] = {}
@@ -4761,10 +5143,12 @@ class UltronCore:
                     errs = harness_adapter(h_name).rollback_roles(sids)
                     if errs:
                         cleanup_errors[h_name] = errs
+            wt_rb_errors = self._rollback_worktrees(provisioned) if provisioned else {}
             raise RuntimeError(
                 f"Launching mixed-harness team '{clean_team}' failed: {exc}. "
                 f"Rolled back harnesses {sorted(launched_by_harness)}"
                 + (f"; cleanup errors: {cleanup_errors}" if cleanup_errors else "")
+                + (f"; worktree rollback errors: {wt_rb_errors}" if wt_rb_errors else "")
             ) from exc
 
         self.activate_team(
@@ -4772,18 +5156,23 @@ class UltronCore:
             all_addresses,
             session_ids=all_session_ids,
             role_harnesses=all_role_harnesses,
+            role_worktrees=_role_worktrees_from_specs(specs),
         )
-        return {
+        return _attach_worktree_summaries({
             "harness": "mixed",
             "harnesses": sorted(groups.keys()),
             "team_slug": clean_team,
             "status": "active",
             "sessions": all_sessions,
             "next_steps": [],
-        }
+        })
 
     def stop_team(
-        self, team_slug: str, cascade: bool = False, harness: Optional[str] = None
+        self,
+        team_slug: str,
+        cascade: bool = False,
+        harness: Optional[str] = None,
+        force_worktree: bool = False,
     ) -> Dict[str, Any]:
         clean_team = validate_slug(team_slug, "team slug")
         plan = self.prepare_disable(clean_team, cascade=cascade)
@@ -4799,29 +5188,45 @@ class UltronCore:
 
         if not groups:
             adapter = harness_adapter(resolve_harness(harness or None, self))
-            return adapter.stop(self, plan, sessions, cascade)
-        if len(groups) == 1:
+            result = adapter.stop(self, plan, sessions, cascade)
+        elif len(groups) == 1:
             sole_h = next(iter(groups))
-            return harness_adapter(sole_h).stop(self, plan, sessions, cascade)
+            result = harness_adapter(sole_h).stop(self, plan, sessions, cascade)
+        else:
+            stop_failures: Dict[str, str] = {}
+            missing_session_ids: List[str] = []
+            with _with_runtime_dir(self.runtime_dir):
+                for h_name, grp_agents in sorted(groups.items()):
+                    errs, missing = harness_adapter(h_name).stop_roles(grp_agents, sessions)
+                    stop_failures.update(errs)
+                    missing_session_ids.extend(missing)
+            if not stop_failures:
+                self.disable_team(clean_team, cascade=cascade)
+            result = {
+                **plan,
+                "harness": "mixed",
+                "harnesses": sorted(groups.keys()),
+                "status": "disabled" if not stop_failures else "partial_stop",
+                "stop_failures": stop_failures,
+                "missing_session_ids": missing_session_ids,
+                "next_steps": [],
+            }
 
-        stop_failures: Dict[str, str] = {}
-        missing_session_ids: List[str] = []
-        with _with_runtime_dir(self.runtime_dir):
-            for h_name, grp_agents in sorted(groups.items()):
-                errs, missing = harness_adapter(h_name).stop_roles(grp_agents, sessions)
-                stop_failures.update(errs)
-                missing_session_ids.extend(missing)
-        if not stop_failures:
-            self.disable_team(clean_team, cascade=cascade)
-        return {
-            **plan,
-            "harness": "mixed",
-            "harnesses": sorted(groups.keys()),
-            "status": "disabled" if not stop_failures else "partial_stop",
-            "stop_failures": stop_failures,
-            "missing_session_ids": missing_session_ids,
-            "next_steps": [],
-        }
+        if not result.get("next_steps"):
+            skip_ids = set((result.get("stop_failures") or {}).keys())
+            removed_wts, preserved_dirty_wts, wt_errors = self._teardown_team_worktrees(
+                plan["teams_affected"],
+                sessions,
+                skip_ids,
+                force_worktree=force_worktree,
+            )
+        else:
+            removed_wts, preserved_dirty_wts, wt_errors = [], [], {}
+
+        result["removed_worktrees"] = removed_wts
+        result["preserved_dirty_worktrees"] = preserved_dirty_wts
+        result["worktree_errors"] = wt_errors
+        return result
 
     def probe_liveness(
         self, team_slug: Optional[str] = None, harness: Optional[str] = None, explain: bool = False
@@ -4970,11 +5375,16 @@ class UltronCore:
             target_set = set(plan["teams_affected"])
             for aid, a_obj in agents_by_id.items():
                 if a_obj["team_slug"] in target_set and aid in sessions["agents"]:
-                    sessions["agents"][aid] = {
+                    prev_entry = sessions["agents"][aid]
+                    disabled_entry: Dict[str, Any] = {
                         "conversation_id": "",
                         "last_seen": iso,
                         "status": "disabled",
                     }
+                    for wt_key in ("worktree_path", "worktree_branch", "worktree_repo"):
+                        if isinstance(prev_entry, dict) and prev_entry.get(wt_key):
+                            disabled_entry[wt_key] = prev_entry[wt_key]
+                    sessions["agents"][aid] = disabled_entry
             self._write_sessions_unlocked(sessions)
             archived_teams: List[str] = []
             if archive_ephemeral:
@@ -6944,6 +7354,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_st.add_argument("team", help="Team slug")
     p_st.add_argument("--cascade", action="store_true", help="Include all descendant child teams")
     p_st.add_argument("--harness", default=None, help=f"Harness running ULTRON (default: ${HARNESS_ENV}, then auto-detect)")
+    p_st.add_argument(
+        "--force-worktree",
+        action="store_true",
+        help="Force-remove dirty git worktrees during teardown (still preserves git branches)",
+    )
 
     p_lv = add_cmd("liveness", "Check that every active role's session is still running")
     p_lv.add_argument("team", nargs="?", default=None, help="Only this team (default: all active roles)")
@@ -7630,11 +8045,21 @@ def main(argv: Optional[List[str]] = None) -> int:
             else:
                 print(f"[ULTRON] Spawned team '{res['team_slug']}' on {res['harness']}:")
                 for sess in res["sessions"]:
-                    print(f"  {sess['agent_id']:<28} {sess['session_name']:<36} id={sess['session_id']} model={sess['model']}")
+                    wt_info = (
+                        f" worktree={sess['worktree_path']} ({sess['worktree_branch']})"
+                        if sess.get("worktree_path")
+                        else ""
+                    )
+                    print(f"  {sess['agent_id']:<28} {sess['session_name']:<36} id={sess['session_id']} model={sess['model']}{wt_info}")
                 print("[ULTRON] Reminder: Arm a recurring Safety Cron while teams work, and commit & push ultron/hive/ and ultron/core/threads/ to origin.")
 
         elif cmd == "stop-team":
-            res = core.stop_team(team_slug=args.team, cascade=args.cascade, harness=args.harness)
+            res = core.stop_team(
+                team_slug=args.team,
+                cascade=args.cascade,
+                harness=args.harness,
+                force_worktree=args.force_worktree,
+            )
             if args.json:
                 print(json.dumps(res, indent=2, sort_keys=True))
             elif res["next_steps"]:
@@ -7644,12 +8069,26 @@ def main(argv: Optional[List[str]] = None) -> int:
                     print(f"  - {step}")
             else:
                 print(f"[ULTRON] Disabled team(s) {res['teams_affected']}.")
+                for wt in res.get("removed_worktrees") or []:
+                    forced_tag = " (forced)" if wt.get("forced") else ""
+                    print(
+                        f"[ULTRON] Removed worktree{forced_tag} for {wt['agent_id']}: "
+                        f"{wt['worktree_path']} (branch '{wt['worktree_branch']}' preserved)"
+                    )
+                for wt in res.get("preserved_dirty_worktrees") or []:
+                    print(
+                        f"[ULTRON WARNING] Preserved dirty worktree for {wt['agent_id']}: "
+                        f"{wt['worktree_path']} (branch '{wt['worktree_branch']}', reason: {wt.get('reason', 'dirty')}). "
+                        f"Commit/clean it manually or re-run stop-team --force-worktree."
+                    )
                 print("[ULTRON] Reminder: Commit & push ultron/hive/ and ultron/core/threads/ to origin (and cancel your Safety Cron if no active teams remain).")
                 for aid, err in sorted(res["stop_failures"].items()):
                     print(f"[ULTRON] Stop failed for {aid}: {err}", file=sys.stderr)
                 for aid in res["missing_session_ids"]:
                     print(f"[ULTRON] No session id recorded for {aid}; stop it by hand.", file=sys.stderr)
-            if res["stop_failures"] or res["missing_session_ids"]:
+                for aid, err in sorted((res.get("worktree_errors") or {}).items()):
+                    print(f"[ULTRON] Worktree teardown failed for {aid}: {err}", file=sys.stderr)
+            if res["stop_failures"] or res["missing_session_ids"] or res.get("worktree_errors"):
                 return 1
 
         elif cmd == "liveness":
