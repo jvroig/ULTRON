@@ -24,7 +24,7 @@ Autonomous agent systems operating in complex software engineering repositories 
 - **Log-Structured Git-Native Storage:** Zero SQLite. Git-tracked JSON manifests (`team.json`, `role.json`, optional lazy Projects Catalog entries in `ultron/core/projects/*.json`), gitignored ephemeral session bindings (`.runtime/sessions.json`), and append-only JSONL logs for message threads (`ultron/core/threads/*.jsonl`) and the Prime Decisions Ledger (`ultron/core/decisions/*.jsonl`) configured with `*.jsonl merge=union` for conflict-free cross-branch merges. See [`PROJECTS_TEAMS_DECISIONS_SPEC.md`](PROJECTS_TEAMS_DECISIONS_SPEC.md) for the full schema and precedence contract.
 - **Strict Three-Tier Visibility:** Scoped visibility (`personal`, `team` / `--with-team`, `global`) enforced with mandatory caller identification (`--as <agent_id>`).
 - **Reactive Doorbell Protocol:** Event-driven waking (`whois --id-only`, then the harness's messaging tool) completely eliminating polling loops.
-- **Harness-Agnostic Core:** Registry, board, lifecycle state and role context are harness-neutral. Each harness (Claude Code, Antigravity) plugs in as an adapter, and one hive can mix them.
+- **Harness-Agnostic Core:** Registry, board, lifecycle state and role context are harness-neutral. All 6 CLI-launchable harnesses (`antigravity`, `claude-code`, `opencode`, `pi`, `dsh`, `codex`) plug in as adapters, and one hive can mix them both across teams and across individual roles inside a team.
 
 ---
 
@@ -63,7 +63,7 @@ Autonomous agent systems operating in complex software engineering repositories 
               +-----------------+
 ```
 
-`[harness]` marks a mixed hive: each team runs on one harness; teams under one Prime may differ (§8.4).
+`[harness]` marks a mixed hive: teams and individual roles under one Prime may mix any of the 6 supported harnesses (§8.4).
 
 ### 2.1 The Tripartite Role Architecture
 
@@ -157,11 +157,11 @@ Tracks the persistent organizational metadata for a team.
 - `layer` *(integer, required)*: Depth in the organizational hierarchy (1 for top-level teams reporting to Prime; `parent.layer + 1` for subteams).
 - `parent_team` *(string | null, required)*: Slug of parent team, or `null` if attached to `ultron-prime`.
 - `default_model` *(string, required)*: Default model tier (`small`, `medium`, `large`, `inherit`).
-- `harness` *(string, optional)*: Harness the team runs on (`claude-code`, `antigravity`). Absent ⇒ Prime's harness. Set by `create-team --harness` or `set-harness` (team must be stopped).
+- `harness` *(string, optional)*: Default harness the team runs on (`antigravity`, `claude-code`, `opencode`, `pi`, `dsh`, `codex`). Absent ⇒ Prime's harness. Set by `create-team --harness` or `set-harness` (team must be stopped); individual roles can override this in `role.json` via `add-role --harness` or `set-harness <team> --role <role> <harness>`.
 - `lifespan` *(string, optional, default `"permanent"`)*: `"permanent"` for standing project-owning teams (retained in `org-tree`, `teams`, and `directory --all` while `disabled`), or `"ephemeral"` for disposable task pods auto-archived on stand-down. Manageable via `set-lifespan`.
 - `archived` *(boolean, optional, default `false`)*: Automatically set to `true` by `disable-team` when `lifespan == "ephemeral"` (and cleared upon `activate-team` / `activate-agent`). Archived teams are hidden from default `org-tree`, `teams`, and `directory` views unless `--all` or `--archived` is passed; non-archived children of archived parents are promoted cleanly in `format_org_tree`.
 - `project` *(string, optional)*: Slug referencing an entry in `ultron/core/projects/` (manageable via `set-project`). Child teams inherit their parent's `project` unless overridden. Target repo precedence resolves in order: explicit `team.json["target_repo"]` -> explicit/inherited `project["effective_target_path"]` -> parent team resolved `target_repo`.
-- `workspace_mode` *(string, required)*: Session workspace isolation (`inherit`, `share`, `branch`). `branch` is not supported on Claude Code yet.
+- `workspace_mode` *(string, required)*: Session workspace isolation (`inherit`, `share`, `branch`). `branch` is not supported on CLI-launched harnesses yet.
 - `hive_path` *(string, required)*: Relative POSIX directory path from repo root.
 - `created_at` *(string, ISO-8601 UTC)*: Immutable timestamp of team creation.
 - `updated_at` *(string, ISO-8601 UTC)*: Timestamp of last structural update (e.g., adding a role).
@@ -231,8 +231,8 @@ Located at: `ultron/core/.runtime/sessions.json`
 }
 ```
 
-- `conversation_id`: the role's doorbell address (a Claude Code session name, or an Antigravity conversation UUID).
-- `session_id`: the harness's handle for stopping the session (Claude Code `--bg` ID); absent on Antigravity.
+- `conversation_id`: the role's doorbell address (a Claude Code session name, an Antigravity `conversationId` UUID, an OpenCode `ses_...` ID, or a `QueuedTurnAdapter` worker session ID for `pi`, `dsh`, and `codex`).
+- `session_id`: the harness's handle for stopping or probing the session (Claude Code `--bg` ID, Antigravity `conversationId` UUID, OpenCode `ses_...` ID, or `QueuedTurnAdapter` worker session ID under `.runtime/turn_workers/`).
 - `harness`: which adapter bound the session.
 
 #### Generated Role Files (Claude Code)
@@ -488,9 +488,9 @@ Standing down idle teams conserves harness memory and prevents unexpected backgr
 2. **Subtree Deactivation Safety:** A parent team cannot be disabled while child teams remain active unless `--cascade` is passed.
 3. **Stand-Down Execution (`stop-team <team-slug> [--cascade]`):**
    - **Planning:** `prepare-disable` validates dependencies and lists the sessions to stop.
-   - **Termination:** on Claude Code, `stop-team` runs `claude stop <session_id>` per role; on Antigravity it returns a plan for ULTRON PRIME to kill the sessions with the harness tool.
-   - **Deregistration:** `disable-team` sets `status="disabled"` and clears the bindings (automatic on Claude Code; the last plan step on Antigravity).
-   - **Harness:** `stop-team` uses the harness each role was activated on. A `--cascade` stop over teams on more than one harness is refused; stop the child teams first.
+   - **Termination:** across all 6 CLI-launchable harnesses (`antigravity`, `claude-code`, `opencode`, `pi`, `dsh`, `codex`), `stop-team` groups roles by their recorded harness and stops each group directly (e.g., `claude stop <session_id>` on Claude Code, `POST /abort` + `DELETE` on OpenCode, queue drain + `SIGTERM` on `QueuedTurnAdapter` workers for `pi`/`dsh`/`codex`, and direct disable on Antigravity).
+   - **Deregistration:** `disable-team` sets `status="disabled"` and clears the bindings automatically once all stop calls succeed.
+   - **Harness:** `stop-team` (including `--cascade`) uses the harness each role was activated on and tears down mixed-harness teams and subtrees cleanly in a single pass.
 4. **Zero Data Loss:** Manifests, team charters, scratch directories, and message board histories remain intact on disk. Re-activation via `spawn-team` instantly restores full operational context.
 
 ### 5.4 Ghost Session Purging & Self-Healing Across Git Checkouts
@@ -503,13 +503,21 @@ If a developer switches Git branches or runs `git checkout`, an entire team dire
 - **Automatic Scaffolding Cleanup:** Calling `create_team` or `add_role` automatically sweeps and prunes any pre-existing stale session records matching the target slug prior to initialization.
 
 ### 5.5 Spawning (`spawn-team <team> [--brief]`)
-1. The harness is the team's `harness`, else Prime's (§8.1).
-2. Refused if the team is active, its parent is disabled, or Prime's harness cannot launch the team's harness (only Claude Code launches from the CLI; an Antigravity team needs an Antigravity Prime).
+1. Each role resolves its harness via `role.json` override → `team.json` default → Prime's harness (§8.1).
+2. Refused if the team is active or its parent is disabled. All 6 harnesses (`antigravity`, `claude-code`, `opencode`, `pi`, `dsh`, `codex`) have `launches_from_cli = True`, so any Prime can spawn any team or mixed-harness team in one pass with cross-harness rollback on error.
 3. **Claude Code:** preflight (no `CLAUDE.md`/`CLAUDE.local.md` at or above the role folder; charter contains the role-context import; `workspace_mode` is not `branch`), write the generated role files (§3.4), run `claude --bg` per role in its role folder (lead first), then `activate-team` with session names and IDs. A failed launch stops the roles already started.
-4. **Antigravity:** writes `<role_dir>/role_context.generated.md` for each role, launches top-level conversations via `agentapi new-conversation --title=ultron--<team>--<role> [--model=<model_id>]`, and binds the returned `conversationId` UUIDs via `activate-team` in one step (`launches_from_cli = True`).
+4. **Antigravity:** writes `<role_dir>/role_context.generated.md` for each role, launches top-level conversations via `agentapi new-conversation --title=ultron--<team>--<role> [--model=<model_id>]`, and binds the returned `conversationId` UUIDs via `activate-team` in one step.
+5. **OpenCode:** writes `<role_dir>/role_context.generated.md`, creates sessions against `ULTRON_OPENCODE_URL` via `POST /session` (with a `PermissionRuleset` enforcing role boundaries) + `prompt_async`, and binds every `ses_...` ID.
+6. **Queued-Turn Harnesses (`pi`, `dsh`, `codex` — `QueuedTurnAdapter`):** writes `<role_dir>/role_context.generated.md`, initializes an isolated worker directory under `.runtime/turn_workers/<session_id>/` (`meta.json`, `queue/`, `turns.log`), enqueues the boot prompt, and launches a detached `core.py _drain-turn` worker under an exclusive `flock`.
 
-### 5.6 Liveness (`liveness [team]`)
-Checks every active role's session against its harness. Claude Code: `claude agents --json` with a `pid`. Antigravity: `agentapi get-conversation-metadata <uuid>`. OpenCode: `GET /experimental/session` + `/session/status`. A missing role is `gone` and the command exits 1; restore with `stop-team`, then `spawn-team`. ULTRON PRIME's safety heartbeat runs it.
+### 5.6 Liveness (`liveness [team] [--explain] [--json]`)
+Checks every active role's session against its harness:
+- **Claude Code:** `claude agents --json` with a `pid`.
+- **Antigravity:** `agentapi get-conversation-metadata <uuid>`.
+- **OpenCode:** `GET /experimental/session` + `/session/status`.
+- **Queued-Turn Harnesses (`pi`, `dsh`, `codex`):** inspects `.runtime/turn_workers/<sid>/meta.json` (`last_exit_code`, `last_finished_at`), `worker.pid`, and pending `queue/*.json` depth. Idle roles with `last_exit_code != 0` or corrupt `meta.json` report `state="errored"`.
+
+Any `gone` or `errored` role causes `liveness` to exit `1`; `--explain` prints per-role diagnostic metadata and trailing `turns.log` lines (both human-readable and `--json`). Restore dead roles with `stop-team`, then `spawn-team`. ULTRON PRIME's safety heartbeat runs it.
 
 ---
 
@@ -630,40 +638,42 @@ A harness's messaging tool reaches only its own sessions. `doorbell <agent_id> "
 | `claude-code` | Headless `claude -p --tools SendMessage --model haiku`, run outside the hive with no Claude session env. Succeeds only if it replies `sent`. One small model call, a few seconds. |
 | `antigravity` | `agentapi send-message <uuid> <msg>`, no shell. Daemon address and token come from the environment or the newest `~/.gemini/antigravity/daemon/hub_*.json` whose `pid` is alive, and are passed in env, never argv. |
 | `opencode` | Pure stdlib HTTP `POST /session/{sid}/prompt_async` against `ULTRON_OPENCODE_URL` (default `http://127.0.0.1:4096`, optional Basic Auth). Sub-50ms, zero extra LLM call, works identically for intra-team and cross-harness wakes. |
+| `pi`, `dsh`, `codex` (`QueuedTurnAdapter`) | Enqueues a JSON turn file into `.runtime/turn_workers/<sid>/queue/` and wakes a detached `core.py _drain-turn <worker_dir>` worker under an exclusive `flock` (or delegates to the host-side `core.py _watch-queues` dispatcher when invoked from an OS-sandboxed Codex shell). |
 
-`--from` prefixes `Doorbell from <id>:` so the receiver knows the sender. Roles use their native tool inside their team and the shell doorbell for parent/child leads and `ultron-prime`, which may be on another harness. Both deliveries are machine-local.
+`--from` prefixes `Doorbell from <id>:` so the receiver knows the sender. Roles use their native tool inside their team (where available) and the shell doorbell for cross-harness peers, parent/child leads, and `ultron-prime`. All deliveries are machine-local.
 
 ---
 
 ## 8. Harness Layer
 
 ### 8.1 Harness Selection
-`render-spawn`, `register-prime` and `activate-team` resolve the harness from `--harness`, then `$ULTRON_HARNESS`, then auto-detection (`$ANTIGRAVITY_AGENT` / `$ANTIGRAVITY_CONVERSATION_ID` ⇒ `antigravity`; `$CLAUDE_CODE_SESSION_ID` ⇒ `claude-code`; `$OPENCODE` / `$OPENCODE_SESSION_ID` ⇒ `opencode`), then the harness Prime registered with. `spawn-team` uses the team's `harness` first. `stop-team`, `liveness` and `doorbell` use the harness recorded per agent in `.runtime/sessions.json`.
+`render-spawn`, `register-prime` and `activate-team` resolve the harness from `--harness`, then `$ULTRON_HARNESS`, then auto-detection (`$ANTIGRAVITY_AGENT` / `$ANTIGRAVITY_CONVERSATION_ID` ⇒ `antigravity`; `$CLAUDE_CODE_SESSION_ID` ⇒ `claude-code`; `$OPENCODE` / `$OPENCODE_SESSION_ID` ⇒ `opencode`; `$PI_CODING_AGENT_SESSION_DIR` / `$PI_CODING_AGENT_DIR` ⇒ `pi`; `$DSH_SESSION_ID` ⇒ `dsh`; `$CODEX_THREAD_ID` / `$CODEX_SANDBOX` ⇒ `codex`), then the harness Prime registered with. `spawn-team` resolves per-role `role.json` `harness` override → `team.json` `harness` → Prime's harness. `stop-team`, `liveness` and `doorbell` use the harness recorded per agent in `.runtime/sessions.json`.
 
 ### 8.2 Adapter Contract
-`HarnessAdapter` subclasses in `ultron/core/core.py`, registered in `HARNESS_ADAPTERS`, supply:
+`HarnessAdapter` subclasses in `ultron/core/core.py`, registered in `HARNESS_ADAPTERS` (`antigravity`, `claude-code`, `opencode`, and `QueuedTurnAdapter` subclasses `pi`, `dsh`, `codex`), supply:
 
 | Member | Purpose |
 |---|---|
-| `tools`, `model_for_tier` | Harness tool names; tier → model (Claude Code: haiku/sonnet/opus; Antigravity: flash_lite/inherit/pro) |
+| `tools`, `model_for_tier` | Harness tool names; portable tier → harness model mapping (plus explicit harness-native model IDs; see `docs/HARNESSES.md`) |
 | `build_spec`, `charters_block`, `role_paths`, `core_cmd`, `target_repo_summary` | Render one role's launch spec and role context |
-| `spawn`, `stop` | Performed (Claude Code) or returned as a plan for Prime (Antigravity) |
-| `probe` | Liveness per role |
+| `spawn`, `stop` | Launch and tear down roles directly from the CLI across all 6 adapters (`QueuedTurnAdapter` shares file-queue + `_drain-turn` lifecycle across `pi`, `dsh`, and `codex`) |
+| `probe` | Liveness per role (`QueuedTurnAdapter` checks `meta.json` exit codes/timestamps, `worker.pid`, and queue depth) |
 | `doorbell_address`, `doorbell_call`, `shell_doorbell` | Native and shell doorbells |
-| `launches_from_cli` | Whether a Prime on another harness can spawn this harness's teams |
+| `launches_from_cli` | `True` for all 6 implemented adapters so any Prime can spawn any harness's teams or roles |
 
 `HarnessAdapterContractTestCase` fails any adapter that leaves a member to the base class.
 
 ### 8.3 Role Context Delivery
 All harnesses render one template, `role_context.md.tmpl`, with harness placeholders.
-- **Antigravity:** the rendered context plus all inherited and role charters go into the subagent's `SystemPrompt`. The `@role_context.generated.md` import line is dropped from that copy.
+- **Antigravity:** the rendered context plus all inherited and role charters are written to `<role_dir>/role_context.generated.md` (with the `@role_context.generated.md` import line dropped) and referenced in the launch prompt.
 - **Claude Code:** charters arrive through the `AGENTS.md` chain (root → team → role), which Claude Code loads only if no `CLAUDE.md` / `CLAUDE.local.md` exists at or above the role folder. The role's `AGENTS.md` ends with `@role_context.generated.md`; imports resolve only in the working directory's own file, so the import must live there. Reading files in another folder can load that folder's `AGENTS.md`; role context and `ULTRON_PRIME.md` state that other agents' charters do not apply to the reader.
 - **Claude Code session env:** the first `claude --bg` starts a shared `claude daemon` whose environment later `--bg` sessions inherit. Per-role values therefore go in the role's `.claude/settings.json` `env`, never in the launch environment.
+- **OpenCode & Queued-Turn Harnesses (`pi`, `dsh`, `codex`):** write `<role_dir>/role_context.generated.md` and pass/instruct the role to load it at boot (Pi additionally attaches it via `--append-system-prompt`).
 
 ### 8.4 Mixed Hives (Per-Team & Per-Role Harnesses)
 - Harnesses and models follow clean inheritance: `role.json` override → `team.json` default → Prime's harness (`add-role --harness`, `set-harness <team> [--role <role>]`, `set-model <team> [--role <role>]`).
-- A single team (including blueprints like `coding-light`) can mix roles across `antigravity`, `claude-code`, and `opencode` (e.g., Antigravity Lead + Claude Code Spec/QA + local GPU OpenCode Dev).
-- All three harnesses (`antigravity`, `claude-code`, `opencode`) have `launches_from_cli = True`, so `spawn-team` preflights and launches all involved harnesses in a single pass with cross-harness rollback on error, and `stop-team` (including `--cascade`) tears down all involved harnesses cleanly.
+- A single team (including blueprints like `coding-light`) can mix roles across all 6 harnesses (`antigravity`, `claude-code`, `opencode`, `pi`, `dsh`, `codex`) — e.g., Antigravity Lead + Claude Code Spec + Codex/Pi/DSH Dev + local GPU OpenCode QA.
+- All 6 harnesses (`antigravity`, `claude-code`, `opencode`, `pi`, `dsh`, `codex`) have `launches_from_cli = True`, so `spawn-team` preflights and launches all involved harnesses in a single pass with cross-harness rollback on error, and `stop-team` (including `--cascade`) tears down all involved harnesses cleanly.
 - Inside a mixed-harness team, all roles (including Claude Code) route intra-team wakes through `core.py doorbell` (§7.2); `liveness` probes each harness separately.
 
 ---
@@ -686,7 +696,7 @@ The ULTRON Core engine includes a comprehensive, automated test suite located at
 10. **Golden Spawn Output:** `render-spawn` output for each harness must match `tests/golden/render_spawn_<harness>.json` byte for byte.
 11. **Adapter Contract:** every adapter maps every tier, implements the full contract, reports identical role identity fields, and leaks no other harness's tool names.
 12. **Claude Code Lifecycle (fake `claude` binary):** spawn/stop/liveness, launch rollback, preflight refusals, per-role settings env, role guard on lifecycle commands.
-13. **Mixed Hives:** per-team harness, cross-harness spawn rules, shell doorbells for both harnesses (fake `agentapi` with live and stale daemon files), cascade refusal across harnesses.
+13. **Mixed Hives & Queued-Turn Harnesses:** per-team and per-role harness overrides, cross-harness spawn/stop/rollback, shell doorbells across all 6 harnesses (fake `agentapi`, fake OpenCode HTTP server, and fake `pi`/`dsh`/`codex` CLIs).
 14. **Read-Only Web Visualization ([`tests/test_ultron_web.py`](../tests/test_ultron_web.py)):** `405` read-only enforcement + keep-alive safety, path traversal refusal, `ETag`/`304` cache consistency under concurrent writes, lazy-directory preservation, CSP headers, and `core.py ui` CLI / role guard coverage.
 
 Run the test suite anytime:

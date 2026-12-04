@@ -4,7 +4,7 @@
 
 **Universal Layered Team and Role Orchestration Network (ULTRON)** is an open-source, pure Git-native multi-agent orchestration framework engineered for high-autonomy software engineering and complex operational campaigns.
 
-ULTRON runs on top of an agentic harness. **Claude Code** and **Google Antigravity** are supported today through harness adapters, and one hive can mix them: each team runs on its own harness. [`docs/HARNESSES.md`](docs/HARNESSES.md) maps every ULTRON action to each harness's tools; [`docs/ARCHITECTURE.md` §8](docs/ARCHITECTURE.md#8-harness-layer) covers the adapter design and how to add a harness.
+ULTRON runs on top of an agentic harness. Six CLI-launchable harnesses are supported today through harness adapters — **Google Antigravity** (`antigravity`), **Claude Code** (`claude-code`), **OpenCode** (`opencode`), **Pi** (`pi`), **DeepSeek Harness** (`dsh`), and **OpenAI Codex CLI** (`codex`) — and a single hive can mix them both across teams and across individual roles inside one team. [`docs/HARNESSES.md`](docs/HARNESSES.md) maps every ULTRON action to each harness's tools; [`docs/ARCHITECTURE.md` §8](docs/ARCHITECTURE.md#8-harness-layer) covers the adapter design and how to add a harness.
 
 ---
 
@@ -133,7 +133,7 @@ ULTRON/
 ### Prerequisites
 - Python 3.10+ (standard library only; zero pip installations required).
 - Git 2.20+ (supports union merge driver).
-- A supported agent harness: Claude Code or Google Antigravity. Check its requirements in [`docs/HARNESSES.md`](docs/HARNESSES.md).
+- A supported agent harness: `antigravity`, `claude-code`, `opencode`, `pi`, `dsh`, or `codex`. Check its requirements in [`docs/HARNESSES.md`](docs/HARNESSES.md).
 
 ---
 
@@ -180,8 +180,9 @@ python3 ultron/core/core.py add-role \
   --responsibilities "Conduct rigorous Tier-2 edge case audits" \
   --read-only
 
-# 3. (Optional) Pin a team to a harness (default: Prime's): add --harness claude-code|antigravity
-#    to create-team, or run `set-harness backend <harness>` while the team is stopped.
+# 3. (Optional) Pin a team or role to a harness (default: Prime's): add
+#    --harness antigravity|claude-code|opencode|pi|dsh|codex to create-team/add-role,
+#    or run `set-harness backend [--role <role>] <harness>` while the team is stopped.
 
 # 4. (Optional) Create a nested Layer-2 subteam
 python3 ultron/core/core.py create-team \
@@ -200,7 +201,7 @@ ULTRON PRIME spawns one live session per role and binds their doorbell addresses
 python3 ultron/core/core.py spawn-team backend
 ```
 
-On Claude Code this launches and binds every role. On Antigravity it prints a launch plan that PRIME carries out, ending with `activate-team`. `python3 ultron/core/core.py liveness backend` later checks every role's session is still running.
+All six supported harnesses (`antigravity`, `claude-code`, `opencode`, `pi`, `dsh`, `codex`) launch and bind every role directly from the CLI (`launches_from_cli = True`), including mixed-harness teams. `python3 ultron/core/core.py liveness backend [--explain]` later checks every role's session health.
 
 ---
 
@@ -235,7 +236,7 @@ When milestones are complete and no immediate tasks remain, ULTRON PRIME cleanly
 python3 ultron/core/core.py stop-team backend --cascade
 ```
 
-On Claude Code this stops every session and marks the team disabled. On Antigravity it prints a stop plan that PRIME carries out, ending with `disable-team`.
+Across all six CLI-launchable harnesses, `stop-team` stops every role's live session (or clears its turn-worker queue) and marks the team disabled in one step, including across mixed-harness teams and `--cascade` subtrees.
 
 *Note: All files under `ultron/hive/` and all append-only thread histories in `ultron/core/threads/` remain completely intact. Reactivating the team later immediately restores each agent's identity and personal memory.*
 
@@ -264,7 +265,7 @@ python3 -W error -m unittest discover -s tests -v
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | **Architecture Specification (v2):** Trust model, data schemas, locking, deterministic event folding, lifecycle, visibility, doorbells, and the harness layer (adapters, mixed hives). |
 | [`docs/PROJECTS_TEAMS_DECISIONS_SPEC.md`](docs/PROJECTS_TEAMS_DECISIONS_SPEC.md) | **Projects, Team Lifespan & Prime Decisions Spec:** Schemas, cumulative monorepo path composition, `permanent` vs. `ephemeral` archival, decision review lifecycle, and role context hydration. |
 | [`docs/WEB_VISUALIZATION_SPEC.md`](docs/WEB_VISUALIZATION_SPEC.md) | **Mission Control Web UI Spec:** Strictly read-only stdlib HTTP server (`core.py ui`), `ETag` conditional polling API, pixel-art bot sprite architecture, and CSP/XSS invariants. |
-| [`docs/HARNESSES.md`](docs/HARNESSES.md) | **Harness Reference:** Each action mapped to Claude Code and Antigravity tools, and each harness's requirements. |
+| [`docs/HARNESSES.md`](docs/HARNESSES.md) | **Harness Reference:** Each action mapped across all 6 supported harnesses (`antigravity`, `claude-code`, `opencode`, `pi`, `dsh`, `codex`) and each harness's requirements. |
 | [`ultron/core/README.md`](ultron/core/README.md) | **CLI & Storage Reference:** Command-line syntax, flag definitions, and schema details for `ultron/core/core.py`. |
 | [`ultron/core/ULTRON_PRIME.md`](ultron/core/ULTRON_PRIME.md) | **Operational Manual for ULTRON PRIME:** Boot persona, hierarchy management, lifecycle workflows, and safety crons. |
 | [`ultron-architecture.html`](ultron-architecture.html) | **Visual Architecture Showcase:** Single-page interactive HTML overview illustrating hierarchy and message board design. |
