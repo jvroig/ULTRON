@@ -1661,6 +1661,11 @@ def drain_turn_worker(worker_dir: Path) -> int:
                         logf.write(
                             f"[{now_iso()}] ERROR: cannot resume turn; no external session ID captured during boot.\n"
                         )
+                    if not meta.get("last_exit_code"):
+                        meta["last_exit_code"] = 1
+                    meta["last_finished_at"] = now_iso()
+                    if meta_path.is_file():
+                        _atomic_write_json(meta_path, meta)
                     item_path.unlink(missing_ok=True)
                     continue
                 cmd = [
@@ -1708,6 +1713,7 @@ def drain_turn_worker(worker_dir: Path) -> int:
             if ext_id:
                 meta["external_session_id"] = ext_id
             meta["last_exit_code"] = rc
+            meta["last_finished_at"] = now_iso()
             if meta_path.is_file():
                 _atomic_write_json(meta_path, meta)
             item_path.unlink(missing_ok=True)
@@ -1720,6 +1726,46 @@ def drain_turn_worker(worker_dir: Path) -> int:
                 pass
         lock_fd.close()
     return 0
+
+
+def _read_turns_log_tail(worker_dir: Path, max_lines: int = 8, max_chars: int = 800) -> List[str]:
+    """Read up to max_lines trailing non-empty lines from worker_dir/turns.log (bounded)."""
+    log_path = worker_dir / "turns.log"
+    if not log_path.is_file() or max_lines <= 0 or max_chars <= 0:
+        return []
+    try:
+        size = log_path.stat().st_size
+        read_window = max(max_chars * 4, 8192)
+        with open(log_path, "rb") as fh:
+            if size > read_window:
+                fh.seek(size - read_window)
+                raw = fh.read()
+                nl = raw.find(b"\n")
+                if nl != -1:
+                    raw = raw[nl + 1 :]
+            else:
+                raw = fh.read()
+        text = raw.decode("utf-8", errors="replace")
+    except OSError:
+        return []
+    non_empty = [line.rstrip() for line in text.splitlines() if line.strip()]
+    tail = non_empty[-max_lines:]
+    if not tail:
+        return []
+    selected: List[str] = []
+    used = 0
+    for line in reversed(tail):
+        remaining = max_chars - used
+        if remaining <= 0:
+            break
+        if len(line) > remaining:
+            if not selected:
+                selected.append(line[-remaining:])
+            break
+        selected.append(line)
+        used += len(line)
+    selected.reverse()
+    return selected
 
 
 def watch_turn_queues(runtime_dir: Path, poll_interval: float = 0.5) -> int:
@@ -2020,6 +2066,56 @@ class QueuedTurnAdapter(HarnessAdapter):
             "next_steps": [],
         }
 
+    def _inspect_worker(self, sid: str) -> Dict[str, Any]:
+        worker_dir = self._worker_dir(sid)
+        meta_path = worker_dir / "meta.json"
+        queue_dir = worker_dir / "queue"
+        try:
+            queue_depth = sum(1 for p in queue_dir.glob("*.json") if p.is_file()) if queue_dir.is_dir() else 0
+        except OSError:
+            queue_depth = 0
+        pid_path = worker_dir / "worker.pid"
+        working = False
+        if pid_path.is_file():
+            try:
+                pid = int(pid_path.read_text(encoding="utf-8").strip())
+                working = _pid_is_alive(pid)
+            except (OSError, ValueError):
+                working = False
+        if not meta_path.is_file():
+            return {
+                "worker_dir": worker_dir,
+                "meta_missing": True,
+                "meta_error": None,
+                "last_exit_code": None,
+                "last_finished_at": None,
+                "queue_depth": queue_depth,
+                "working": working,
+            }
+        try:
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            if not isinstance(meta, dict):
+                raise ValueError("meta.json root is not a JSON object")
+        except (OSError, ValueError) as exc:
+            return {
+                "worker_dir": worker_dir,
+                "meta_missing": False,
+                "meta_error": str(exc),
+                "last_exit_code": None,
+                "last_finished_at": None,
+                "queue_depth": queue_depth,
+                "working": working,
+            }
+        return {
+            "worker_dir": worker_dir,
+            "meta_missing": False,
+            "meta_error": None,
+            "last_exit_code": meta.get("last_exit_code"),
+            "last_finished_at": meta.get("last_finished_at"),
+            "queue_depth": queue_depth,
+            "working": working,
+        }
+
     def probe(self, agents: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
         results: Dict[str, Dict[str, str]] = {}
         for aid, entry in sorted(agents.items()):
@@ -2027,20 +2123,28 @@ class QueuedTurnAdapter(HarnessAdapter):
             if not sid:
                 results[aid] = {"state": "unknown", "detail": "no session id recorded"}
                 continue
-            worker_dir = self._worker_dir(sid)
-            meta_path = worker_dir / "meta.json"
-            if not meta_path.is_file():
+            info = self._inspect_worker(sid)
+            if info["meta_missing"]:
                 results[aid] = {"state": "gone", "detail": f"turn worker state not found for {sid}"}
                 continue
-            pid_path = worker_dir / "worker.pid"
-            working = False
-            if pid_path.is_file():
-                try:
-                    pid = int(pid_path.read_text(encoding="utf-8").strip())
-                    working = _pid_is_alive(pid)
-                except (OSError, ValueError):
-                    working = False
-            results[aid] = {"state": "alive", "detail": "working" if working else "idle (turn-based)"}
+            if info["meta_error"] is not None:
+                results[aid] = {"state": "errored", "detail": f"corrupt meta.json: {info['meta_error']}"}
+                continue
+            working = info["working"]
+            queue_depth = info["queue_depth"]
+            last_exit_code = info["last_exit_code"]
+            last_finished_at = info["last_finished_at"]
+            if working:
+                detail = f"working (queued={queue_depth})" if queue_depth > 0 else "working"
+                results[aid] = {"state": "alive", "detail": detail}
+            elif last_exit_code is not None and last_exit_code != 0:
+                parts = [f"last_exit_code={last_exit_code}", f"queued={queue_depth}"]
+                if last_finished_at:
+                    parts.append(f"last_finished_at={last_finished_at}")
+                results[aid] = {"state": "errored", "detail": ", ".join(parts)}
+            else:
+                detail = f"idle (turn-based), queued={queue_depth}" if queue_depth > 0 else "idle (turn-based)"
+                results[aid] = {"state": "alive", "detail": detail}
         return {"harness": self.name, "agents": results, "next_steps": []}
 
     def shell_doorbell(self, address: str, text: str) -> None:
@@ -4678,7 +4782,9 @@ class UltronCore:
             "next_steps": [],
         }
 
-    def probe_liveness(self, team_slug: Optional[str] = None, harness: Optional[str] = None) -> Dict[str, Any]:
+    def probe_liveness(
+        self, team_slug: Optional[str] = None, harness: Optional[str] = None, explain: bool = False
+    ) -> Dict[str, Any]:
         fallback = resolve_harness_or_blank(harness, self)
         clean_team = validate_slug(team_slug, "team slug") if team_slug else None
         if clean_team and not self.get_team(clean_team):
@@ -4699,7 +4805,30 @@ class UltronCore:
         merged: Dict[str, Any] = {"harnesses": sorted(groups), "agents": {}, "next_steps": []}
         with _with_runtime_dir(self.runtime_dir):
             for name, group in sorted(groups.items()):
-                res = harness_adapter(name).probe(group)
+                adapter = harness_adapter(name)
+                res = adapter.probe(group)
+                if explain:
+                    for aid, a_res in res["agents"].items():
+                        entry = group.get(aid, {})
+                        sid = str(entry.get("session_id") or entry.get("conversation_id") or "")
+                        explain_info: Dict[str, Any] = {
+                            "harness": name,
+                            "session_id": sid,
+                            "state": a_res["state"],
+                            "detail": a_res["detail"],
+                        }
+                        if isinstance(adapter, QueuedTurnAdapter):
+                            info = adapter._inspect_worker(sid) if sid else None
+                            explain_info.update(
+                                {
+                                    "last_exit_code": info["last_exit_code"] if info else None,
+                                    "last_finished_at": info["last_finished_at"] if info else None,
+                                    "queue_depth": info["queue_depth"] if info else 0,
+                                    "working": info["working"] if info else False,
+                                    "log_tail": _read_turns_log_tail(info["worker_dir"]) if info else [],
+                                }
+                            )
+                        a_res["explain"] = explain_info
                 merged["agents"].update(res["agents"])
                 merged["next_steps"] += res["next_steps"]
         for aid, a_res in merged["agents"].items():
@@ -6729,6 +6858,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_lv = add_cmd("liveness", "Check that every active role's session is still running")
     p_lv.add_argument("team", nargs="?", default=None, help="Only this team (default: all active roles)")
     p_lv.add_argument("--harness", default=None, help=f"Harness running ULTRON (default: ${HARNESS_ENV}, auto-detect, then Prime's)")
+    p_lv.add_argument(
+        "--explain",
+        action="store_true",
+        help="Print per-role diagnostic details (including trailing turns.log lines for queued-turn roles)",
+    )
 
     # activate-team
     p_at = add_cmd("activate-team", "Bind live doorbell addresses and mark a team active (spawn-team does this on Claude Code)")
@@ -7424,7 +7558,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 return 1
 
         elif cmd == "liveness":
-            res = core.probe_liveness(team_slug=args.team, harness=args.harness)
+            res = core.probe_liveness(team_slug=args.team, harness=args.harness, explain=args.explain)
             if args.json:
                 print(json.dumps(res, indent=2, sort_keys=True))
             else:
@@ -7433,9 +7567,23 @@ def main(argv: Optional[List[str]] = None) -> int:
                 for aid, r in sorted(res["agents"].items()):
                     camp = r.get("campaign", "off")
                     print(f"  {aid:<28} {r['state']:<8} campaign:{camp:<7} {r['detail']}")
+                    if args.explain and isinstance(r.get("explain"), dict):
+                        ex = r["explain"]
+                        meta_parts = [f"harness={ex.get('harness', '')}"]
+                        if ex.get("session_id"):
+                            meta_parts.append(f"session_id={ex['session_id']}")
+                        if "queue_depth" in ex:
+                            meta_parts.append(f"queue_depth={ex['queue_depth']}")
+                        if ex.get("last_exit_code") is not None:
+                            meta_parts.append(f"last_exit_code={ex['last_exit_code']}")
+                        if ex.get("last_finished_at"):
+                            meta_parts.append(f"last_finished_at={ex['last_finished_at']}")
+                        print(f"      {' | '.join(meta_parts)}")
+                        for log_line in ex.get("log_tail") or []:
+                            print(f"      | {log_line}")
                 for step in res["next_steps"]:
                     print(f"  - {step}")
-            if any(r["state"] == "gone" for r in res["agents"].values()):
+            if any(r["state"] in ("gone", "errored") for r in res["agents"].values()):
                 return 1
 
         elif cmd == "activate-team":

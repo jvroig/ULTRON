@@ -3392,6 +3392,188 @@ class QueuedTurnHarnessesTestCase(unittest.TestCase):
             self.assertEqual(stopped["harness"], "mixed")
             self.assertEqual(stopped["status"], "disabled")
 
+    def _wait_for_meta(self, meta_path: Path, predicate, timeout: float = 8.0) -> dict:
+        import time
+
+        deadline = time.monotonic() + timeout
+        last_meta = {}
+        while time.monotonic() < deadline:
+            if meta_path.is_file():
+                try:
+                    last_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                    if predicate(last_meta):
+                        return last_meta
+                except (OSError, ValueError):
+                    pass
+            time.sleep(0.05)
+        self.fail(f"Timed out waiting for meta predicate on {meta_path}; last={last_meta}")
+
+    def test_liveness_surfaces_nonzero_exit_code_and_explain(self) -> None:
+        fail_cli = self.root / "fake_pi_fail.py"
+        fail_cli.write_text(
+            "#!/usr/bin/env python3\n"
+            "import sys\n"
+            "print('FATAL: upstream model quota exceeded', flush=True)\n"
+            "sys.exit(42)\n",
+            encoding="utf-8",
+        )
+        fail_cli.chmod(0o755)
+
+        with mock.patch.dict(os.environ, {"ULTRON_PI_BIN": str(fail_cli)}):
+            self.core.register_prime("prime-1", harness="antigravity")
+            self.core.create_team(
+                slug="err-pod",
+                name="Error Pod",
+                mission="Verify non-zero exit code surfacing",
+                default_model="inherit",
+                harness="pi",
+            )
+            spawned = self.core.spawn_team("err-pod", mission_brief="Trigger failure")
+            lead_sid = spawned["sessions"][0]["session_id"]
+            meta_path = self.core.runtime_dir / "turn_workers" / lead_sid / "meta.json"
+
+            # Wait until drain_turn_worker persists last_exit_code=42 and last_finished_at
+            meta = self._wait_for_meta(
+                meta_path,
+                lambda m: m.get("last_exit_code") == 42 and bool(m.get("last_finished_at")),
+            )
+            self.assertEqual(meta["last_exit_code"], 42)
+            self.assertTrue(meta["last_finished_at"])
+
+            # Wait briefly for worker.pid to be cleaned up so role is idle (not working)
+            pid_path = self.core.runtime_dir / "turn_workers" / lead_sid / "worker.pid"
+            import time
+
+            deadline = time.monotonic() + 5.0
+            while pid_path.is_file() and time.monotonic() < deadline:
+                time.sleep(0.05)
+
+            # probe_liveness without explain returns errored state and diagnostic detail
+            live = self.core.probe_liveness("err-pod")
+            lead_res = live["agents"]["err-pod/lead"]
+            self.assertEqual(lead_res["state"], "errored")
+            self.assertIn("last_exit_code=42", lead_res["detail"])
+            self.assertIn("queued=0", lead_res["detail"])
+            self.assertIn(f"last_finished_at={meta['last_finished_at']}", lead_res["detail"])
+            self.assertNotIn("explain", lead_res)
+
+            # CLI liveness returns exit code 1 when any role is errored
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = ultron_main(["--root", str(self.root), "liveness", "err-pod"])
+            self.assertEqual(rc, 1)
+            self.assertIn("errored", buf.getvalue())
+            self.assertIn("last_exit_code=42", buf.getvalue())
+
+            # CLI liveness --explain prints human diagnostics + trailing turns.log lines
+            buf_exp = io.StringIO()
+            with redirect_stdout(buf_exp):
+                rc_exp = ultron_main(["--root", str(self.root), "liveness", "err-pod", "--explain"])
+            self.assertEqual(rc_exp, 1)
+            exp_out = buf_exp.getvalue()
+            self.assertIn("harness=pi", exp_out)
+            self.assertIn(f"session_id={lead_sid}", exp_out)
+            self.assertIn("queue_depth=0", exp_out)
+            self.assertIn("last_exit_code=42", exp_out)
+            self.assertIn("FATAL: upstream model quota exceeded", exp_out)
+
+            # CLI liveness --explain --json emits valid JSON with per-agent explain dict
+            buf_json = io.StringIO()
+            with redirect_stdout(buf_json):
+                rc_json = ultron_main(["--root", str(self.root), "--json", "liveness", "err-pod", "--explain"])
+            self.assertEqual(rc_json, 1)
+            payload = json.loads(buf_json.getvalue())
+            ex = payload["agents"]["err-pod/lead"]["explain"]
+            self.assertEqual(ex["harness"], "pi")
+            self.assertEqual(ex["session_id"], lead_sid)
+            self.assertEqual(ex["state"], "errored")
+            self.assertEqual(ex["last_exit_code"], 42)
+            self.assertEqual(ex["last_finished_at"], meta["last_finished_at"])
+            self.assertEqual(ex["queue_depth"], 0)
+            self.assertFalse(ex["working"])
+            self.assertTrue(any("FATAL: upstream model quota exceeded" in ln for ln in ex["log_tail"]))
+
+            self.core.stop_team("err-pod")
+
+    def test_liveness_corrupt_meta_working_queue_depth_and_missing_ext_id(self) -> None:
+        from ultron.core.core import _read_turns_log_tail, drain_turn_worker
+
+        log_path = self.root / "ok_pi.log"
+        fake_pi = self._make_fake_cli("pi_ok", log_path, emit_json='{"type":"agent_end"}')
+        with mock.patch.dict(os.environ, {"ULTRON_PI_BIN": str(fake_pi)}):
+            self.core.register_prime("prime-1", harness="antigravity")
+            self.core.create_team(
+                slug="diag-pod",
+                name="Diag Pod",
+                mission="Verify probe edge cases",
+                default_model="inherit",
+                harness="pi",
+            )
+            spawned = self.core.spawn_team("diag-pod", mission_brief="Boot")
+            self._wait_for_log_count(log_path, 1)
+            lead_sid = spawned["sessions"][0]["session_id"]
+            worker_dir = self.core.runtime_dir / "turn_workers" / lead_sid
+            meta_path = worker_dir / "meta.json"
+            queue_dir = worker_dir / "queue"
+            pid_path = worker_dir / "worker.pid"
+
+            # Wait for worker to finish boot cleanly
+            self._wait_for_meta(meta_path, lambda m: m.get("last_exit_code") == 0 and bool(m.get("last_finished_at")))
+            import time
+
+            deadline = time.monotonic() + 5.0
+            while pid_path.is_file() and time.monotonic() < deadline:
+                time.sleep(0.05)
+
+            # 1) Idle with last_exit_code=0 and 1 queued item -> alive with queued=1
+            (queue_dir / "0001_pending.json").write_text('{"prompt": "later"}', encoding="utf-8")
+            live_q = self.core.probe_liveness("diag-pod")
+            self.assertEqual(live_q["agents"]["diag-pod/lead"]["state"], "alive")
+            self.assertIn("idle (turn-based), queued=1", live_q["agents"]["diag-pod/lead"]["detail"])
+
+            # 2) Working (live PID) overrides non-zero last_exit_code -> alive with working (queued=1)
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            meta["last_exit_code"] = 7
+            meta_path.write_text(json.dumps(meta), encoding="utf-8")
+            pid_path.write_text(str(os.getpid()), encoding="utf-8")
+            live_w = self.core.probe_liveness("diag-pod")
+            self.assertEqual(live_w["agents"]["diag-pod/lead"]["state"], "alive")
+            self.assertEqual(live_w["agents"]["diag-pod/lead"]["detail"], "working (queued=1)")
+            pid_path.unlink(missing_ok=True)
+            (queue_dir / "0001_pending.json").unlink(missing_ok=True)
+
+            # 3) Missing external session ID on resume persists last_exit_code=1 & last_finished_at
+            meta["boot_done"] = True
+            meta["needs_external_session_id"] = True
+            meta["external_session_id"] = ""
+            meta["last_exit_code"] = 0
+            meta["last_finished_at"] = None
+            meta_path.write_text(json.dumps(meta), encoding="utf-8")
+            (queue_dir / "0002_resume.json").write_text('{"prompt": "resume without ext id"}', encoding="utf-8")
+            self.assertEqual(drain_turn_worker(worker_dir), 0)
+            after_missing = json.loads(meta_path.read_text(encoding="utf-8"))
+            self.assertEqual(after_missing["last_exit_code"], 1)
+            self.assertTrue(after_missing["last_finished_at"])
+            live_ext = self.core.probe_liveness("diag-pod", explain=True)
+            self.assertEqual(live_ext["agents"]["diag-pod/lead"]["state"], "errored")
+            self.assertTrue(
+                any("no external session ID captured" in ln for ln in live_ext["agents"]["diag-pod/lead"]["explain"]["log_tail"])
+            )
+
+            # 4) Corrupt meta.json -> state="errored" with corrupt meta.json detail
+            meta_path.write_text("{not valid json", encoding="utf-8")
+            live_corrupt = self.core.probe_liveness("diag-pod")
+            self.assertEqual(live_corrupt["agents"]["diag-pod/lead"]["state"], "errored")
+            self.assertIn("corrupt meta.json", live_corrupt["agents"]["diag-pod/lead"]["detail"])
+
+            # 5) _read_turns_log_tail handles large logs boundedly
+            big_log = worker_dir / "turns.log"
+            big_log.write_text(("x" * 200 + "\n") * 120 + "\nline-a\n\nline-b\n", encoding="utf-8")
+            tail = _read_turns_log_tail(worker_dir, max_lines=3, max_chars=50)
+            self.assertEqual(tail, ["line-a", "line-b"])
+
+            self.core.stop_team("diag-pod")
+
 
 if __name__ == "__main__":
     unittest.main()
