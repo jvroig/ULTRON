@@ -108,6 +108,10 @@ python3 ultron/core/core.py save-blueprint platform \
 
 *(Optional enrichment:* Before spawning a team, you may refine `ultron/hive/.../<slug>/AGENTS.md` or `roles/<role>/AGENTS.md` with domain-specific invariants.)
 
+### Workspace Isolation (`--workspace inherit` vs `branch`)
+* **`inherit` (default):** All roles in the team work directly in `--target-repo` (or ULTRON HQ root) on the currently checked-out branch. Use this for single-team tasks, non-Git / fresh directories, or repos with warm local caches (`node_modules/`, `.venv/`, build artifacts).
+* **`branch` (per-team Git worktree):** Pass `--workspace branch` on `create-team` whenever dispatching **2+ concurrent teams on the same Git repo** (including parent/child teams editing the same repo) or isolating a risky refactor/prototype. `spawn-team` provisions one worktree at `ultron/core/.runtime/worktrees/<team>/` on branch `ultron/<team>` shared by every role in that team (including read-only `qa`/reviewers, who remain read-only), keeping `main` and sibling teams untouched. Requires a Git repo with at least one commit.
+
 ---
 
 ## 4. Enabling ("Waking") a Team
@@ -154,10 +158,12 @@ Whenever a team completes its assigned work and has no immediate follow-up tasks
 python3 ultron/core/core.py set-campaign <team-slug> off
 
 # 2. Stop live sessions and disable the team
-python3 ultron/core/core.py stop-team <team-slug> [--cascade]
+python3 ultron/core/core.py stop-team <team-slug> [--cascade] [--force-worktree]
 ```
 
 If your harness can stop sessions from the CLI, this stops them and marks the team disabled. Otherwise it prints a stop plan; carry out its `next_steps`, which end with `disable-team`. All folders under `ultron/hive/` and all board threads stay on disk, and re-enabling the team later restores each role's charters and personal lessons.
+
+* **For `--workspace branch` teams:** `stop-team` removes clean worktrees while **preserving the `ultron/<team-slug>` branch** and its commits so you can review and merge it into `main`. If uncommitted or untracked files remain, `stop-team` preserves the dirty worktree on disk with a warning; commit/clean it or re-run `stop-team <team-slug> --force-worktree` (which still keeps the branch).
 
 ```bash
 # 3. Commit & push resolved board threads and disabled team state in ULTRON HQ

@@ -7117,8 +7117,9 @@ Invoke as: `python3 ultron/core/core.py <command> [args]`
   python3 ultron/core/core.py whois <agent_id> --id-only
   python3 ultron/core/core.py doorbell <agent_id> "Doorbell: Posted on Thread <thread_id> ..." --from <team>/<role>
 
-## 5. Diagnostics
+## 5. Diagnostics & Prime Lifecycle Flags
   python3 ultron/core/core.py liveness [team] [--explain] [--json]
+  # Prime only: create-team --workspace inherit|branch (per-team Git worktree); stop-team [--cascade] [--force-worktree]
 
 ## 6. Governance Rules
   - Never poll the board in a loop; post your update, doorbell the next peer, and end your turn.
