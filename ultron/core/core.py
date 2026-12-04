@@ -475,6 +475,26 @@ def normalize_agent_id(value: str) -> str:
     return f"{parts[0]}/{parts[1]}"
 
 
+SESSIONS_BACKUP_COUNT = 5
+
+
+def _fsync_dir(dir_path: Path) -> None:
+    """Best-effort POSIX directory fsync after atomic rename."""
+    flags = getattr(os, "O_RDONLY", 0) | getattr(os, "O_DIRECTORY", 0)
+    fd: Optional[int] = None
+    try:
+        fd = os.open(str(dir_path), flags)
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
 def atomic_write_json(target_path: Path, data: Any) -> None:
     target_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = target_path.with_name(
@@ -487,6 +507,7 @@ def atomic_write_json(target_path: Path, data: Any) -> None:
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp_path, target_path)
+        _fsync_dir(target_path.parent)
     finally:
         if tmp_path.exists():
             try:
@@ -1563,10 +1584,7 @@ def _with_runtime_dir(runtime_dir: Path) -> Iterator[None]:
 
 
 def _atomic_write_json(path: Path, payload: Mapping[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.parent / f".{path.name}.tmp.{os.getpid()}.{os.urandom(3).hex()}"
-    tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    atomic_write_json(path, payload)
 
 
 def _extract_json_session_id(line: str, keys: Sequence[str]) -> str:
@@ -2662,6 +2680,29 @@ class UltronCore:
         return {"agents": dict(raw.get("agents", {}))}
 
     def _write_sessions_unlocked(self, sessions: Mapping[str, Any]) -> None:
+        if self.sessions_file.is_file():
+            backups_dir = self.runtime_dir / "sessions-backups"
+            backups_dir.mkdir(parents=True, exist_ok=True)
+            for i in range(SESSIONS_BACKUP_COUNT - 1, 0, -1):
+                src = backups_dir / f"sessions.json.bak.{i}"
+                if src.is_file():
+                    os.replace(src, backups_dir / f"sessions.json.bak.{i + 1}")
+            raw_bytes = self.sessions_file.read_bytes()
+            bak1 = backups_dir / "sessions.json.bak.1"
+            tmp_bak = backups_dir / f".sessions.json.bak.1.tmp.{os.getpid()}.{os.urandom(3).hex()}"
+            try:
+                with open(tmp_bak, "wb") as bf:
+                    bf.write(raw_bytes)
+                    bf.flush()
+                    os.fsync(bf.fileno())
+                os.replace(tmp_bak, bak1)
+                _fsync_dir(backups_dir)
+            finally:
+                if tmp_bak.exists():
+                    try:
+                        tmp_bak.unlink()
+                    except OSError:
+                        pass
         atomic_write_json(self.sessions_file, {"agents": dict(sessions.get("agents", {}))})
 
     # ------------------------------------------------------------------

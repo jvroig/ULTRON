@@ -1730,6 +1730,80 @@ class UltronCoreTestCase(unittest.TestCase):
         self.assertEqual(noargs_proc.returncode, 2)
         self.assertIn("required: command", noargs_proc.stderr)
 
+    def test_atomic_write_json_parent_dir_fsync(self) -> None:
+        from ultron.core import core as core_mod
+
+        target = self.root / "subdir" / "state.json"
+
+        # F3-AC1: _fsync_dir is called with target.parent after os.replace
+        events: list[str] = []
+        orig_replace = core_mod.os.replace
+        orig_fsync_dir = core_mod._fsync_dir
+
+        def spy_replace(src, dst):
+            events.append("replace")
+            return orig_replace(src, dst)
+
+        def spy_fsync_dir(d):
+            events.append(f"fsync_dir:{Path(d).resolve()}")
+            return orig_fsync_dir(d)
+
+        with mock.patch.object(core_mod.os, "replace", side_effect=spy_replace), mock.patch.object(
+            core_mod, "_fsync_dir", side_effect=spy_fsync_dir
+        ):
+            core_mod.atomic_write_json(target, {"ok": True})
+
+        self.assertEqual(events, ["replace", f"fsync_dir:{target.parent.resolve()}"])
+        self.assertEqual(json.loads(target.read_text(encoding="utf-8")), {"ok": True})
+
+        # F3-AC2: OSError on directory open or directory fsync is silently tolerated
+        with mock.patch.object(core_mod.os, "open", side_effect=OSError("dir open unsupported")):
+            core_mod.atomic_write_json(target, {"ok": "open_err"})
+        self.assertEqual(json.loads(target.read_text(encoding="utf-8")), {"ok": "open_err"})
+
+        orig_fsync = core_mod.os.fsync
+        fsync_calls = []
+
+        def fail_second_fsync(fd):
+            fsync_calls.append(fd)
+            if len(fsync_calls) >= 2:
+                raise OSError("dir fsync unsupported")
+            return orig_fsync(fd)
+
+        with mock.patch.object(core_mod.os, "fsync", side_effect=fail_second_fsync):
+            core_mod.atomic_write_json(target, {"ok": "fsync_err"})
+        self.assertGreaterEqual(len(fsync_calls), 2)
+        self.assertEqual(json.loads(target.read_text(encoding="utf-8")), {"ok": "fsync_err"})
+
+    def test_sessions_rolling_backups_bounded(self) -> None:
+        from ultron.core.core import SESSIONS_BACKUP_COUNT
+
+        backups_dir = self.core.runtime_dir / "sessions-backups"
+
+        # F3-AC3: initial write when sessions.json does not yet exist creates NO backups
+        self.assertFalse(self.core.sessions_file.exists())
+        self.core._write_sessions_unlocked({"agents": {"ultron-prime": {"v": 1}}})
+        self.assertTrue(self.core.sessions_file.is_file())
+        self.assertFalse(backups_dir.exists())
+
+        # F3-AC3 & F3-AC4: perform 6 additional writes (total 7) -> bounded to SESSIONS_BACKUP_COUNT (5)
+        for version in range(2, 8):
+            self.core._write_sessions_unlocked({"agents": {"ultron-prime": {"v": version}}})
+
+        self.assertEqual(
+            json.loads(self.core.sessions_file.read_text(encoding="utf-8"))["agents"]["ultron-prime"]["v"],
+            7,
+        )
+        bak_files = sorted(p.name for p in backups_dir.iterdir() if p.is_file())
+        self.assertEqual(
+            bak_files,
+            [f"sessions.json.bak.{i}" for i in range(1, SESSIONS_BACKUP_COUNT + 1)],
+        )
+        # .bak.1 matches immediately prior state (v=6), .bak.5 matches 5th-prior state (v=2)
+        for idx, expected_v in enumerate((6, 5, 4, 3, 2), start=1):
+            data = json.loads((backups_dir / f"sessions.json.bak.{idx}").read_text(encoding="utf-8"))
+            self.assertEqual(data["agents"]["ultron-prime"]["v"], expected_v)
+
 
 FAKE_CLAUDE = """#!/usr/bin/env python3
 import json, os, sys
