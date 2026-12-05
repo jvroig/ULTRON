@@ -104,50 +104,50 @@ Several of Stash's design tenets are remarkably crisp and directly transferable:
 
 All Tier-1 and Tier-2 items preserve **zero external dependencies** (pure Python stdlib) and **zero daemon overhead**, and port cleanly 1:1 to `TheHousePartyProtocol`.
 
-### Tier 1 — High-Impact, Low-Risk Context Hygiene (Immediate Value)
+### Tier 1 — High-Impact, Low-Risk Context Hygiene — **DONE & VERIFIED (2026-12-05)**
 
-1. **Progressive Disclosure on `core.py view` & `search` (`--tail`, `--summary`, `--max-chars`)**
-   - **Problem:** Long multi-round spec/dev/QA threads can easily hit 15K–40K+ chars, wasting tokens on frontier models and slowing prefill on local models.
-   - **Design:**
-     - Add `core.py view <thread_id> --tail <N>` (show root post + last `N` replies) and `--summary` (post IDs, authors, timestamps, and first 2 lines of each post).
-     - Add an opt-in or sensible default overflow threshold (e.g. `--max-chars 20000`, bypassable with `--full`): when rendered output exceeds the cap, write the full Markdown render to `<core_dir>/.runtime/cache/view_<thread_id>.md` and print a compact preview (root + latest replies + omitted post count + exact file path + `sed`/`grep` hint).
-   - **Effort:** Small (~120 LOC in `core.py` + unit tests).
+> **Shipped in:** `ULTRON` (`bddd338`), `TheHousePartyProtocol` (`2d936a0`) — `127/127` unit tests passing under `-W error` in both repos, golden snapshots regenerated, plus validated live in an 18-run E2E catalog sweep (`TEST_001`–`TEST_006` × `pi`, `dsh`, `opencode` on Qwen3.5 9B @ 64K/slot, zero infra regressions). **Zero impact on Git portability** (`threads/*.jsonl` remains the unmodified source of truth).
 
-2. **Bounded Startup Memory Digest in `role_context.generated.md`**
-   - **Problem:** Every spawned role currently burns its entire first tool-call round running 4 hydration commands (`list --visibility personal`, `team`, `global`, `directory`).
-   - **Design:** Borrow Stash's `MAX_CONTEXT_BYTES` session-start digest: during `render_spawn`, inject a compact, byte-capped (e.g., 4 KB) **Active Context Digest** section directly into `role_context.generated.md` listing open `team` threads (ID, category, title, post count, last author), recent `personal` lesson titles, and recent `global` lesson titles. Roles still have `core.py view` / `search` on demand, but save 3–4 startup turns immediately!
-   - **Effort:** Small (~90 LOC in `core.py` + regenerate golden spawn snapshots).
+1. **[DONE] Progressive Disclosure on `core.py view` (`--tail`, `--summary`, `--max-chars`, `--full`)**
+   - Implemented `--tail N` (root + last `N` replies with omitted banner), `--summary` (compact index with tags and 2-line / 200-char previews), `--max-chars N` (default `20000`, `0` or `--full` disables), atomic spill to gitignored `.runtime/cache/view_<thread_id>.md` with preview + `grep`/`sed`/`--full` hints, lossless `--json` contract, and `--skill` update.
 
-3. **Structured `personal` Lesson Schema (Stash's 4-Section Pattern)**
-   - **Problem:** Free-form `personal` lesson posts vary wildly in quality across models.
-   - **Design:** Update `role_context.md.tmpl` to recommend a concise 4-section lesson structure for `category=lesson` posts (`Key facts` with evidence, `Workflows`, `Decisions` with revisit trigger, `Diagnosis` with root cause), keeping lessons dense, greppable, and directly reusable across sessions.
-   - **Effort:** Tiny (template + doc update).
+2. **[DONE] Bounded Startup Memory Digest in `role_context.generated.md`**
+   - Implemented `UltronCore._build_active_context_digest` (strict `4096` UTF-8 byte cap with `... (+K more)` truncation, `_can_access_thread` visibility isolation, deterministic empty-state line) wired into `render_spawn` and `role_context.md.tmpl`.
 
-### Tier 2 — Team Artifact Stash & Workspace Hygiene
+3. **[DONE] Structured `personal` Lesson Schema (Stash's 4-Section Pattern)**
+   - Added concise 4-section lesson guidance (`## Key facts`, `## Workflows`, `## Decisions`, `## Diagnosis`) to `role_context.md.tmpl` and documented in `docs/ARCHITECTURE.md` §3.4 & §6.6.
 
-4. **Team Artifact Stash (`core.py stash-put` / `.runtime/stash/<team>/` or `artifacts/`)**
+---
+
+### Tier 2 — Team Artifact Stash & Workspace Hygiene — **TENTATIVE**
+
+4. **[TENTATIVE] Two-Bucket Team Artifact Stash + `compact-cache`**
    - **Problem:** Agents frequently paste 200-line pytest tracebacks, build logs, or JSON dumps directly into `threads/*.jsonl`, permanently bloating Git history and every future `core.py view`.
-   - **Design:** Provide a lightweight, zero-daemon team artifact directory (e.g., `<core_dir>/.runtime/stash/<team>/` for ephemeral bulky logs/diffs, plus a CLI helper or charter rule) so agents save bulky outputs to disk and cite the path + 5-line summary in their board post. Optional `core.py compact-cache [--older-than 7d]` cleans stale `.runtime/cache/` and `.runtime/stash/` files cleanly (inspired by `stash compact`).
+   - **Design (Git-Portability Safe Split):**
+     - **Ephemeral debug spill (`<core_dir>/.runtime/stash/<team>/`, gitignored):** Strictly for disposable raw noise during an active run (raw tracebacks, build logs). Charter invariant: any board post referencing `.runtime/stash/` must still include a self-contained root-cause summary so threads stay intelligible after `.runtime/` is wiped or cloned elsewhere.
+     - **Durable Git-portable artifacts (`ultron/hive/<team>/artifacts/`, Git-tracked):** For bulky outputs that matter across sessions/machines (benchmark CSVs, profiling reports, audit tables), referenced by relative repo path instead of pasted inline into `threads/*.jsonl`.
+     - Optional `core.py compact-cache [--older-than 7d]` cleans stale `.runtime/cache/` and `.runtime/stash/` files cleanly (inspired by `stash compact`).
    - **Effort:** Medium (~150 LOC + tests + charter guidance).
 
-5. **Safe-Ownership Markers for Generated Role Files**
+5. **[TENTATIVE] Safe-Ownership Markers for Generated Role Files**
    - **Problem:** When `render_spawn` or `ClaudeCodeAdapter` touches harness config/steering files, preserving user-edited regions cleanly prevents accidental clobbering.
    - **Design:** Audit all generated files (`role_context.generated.md`, `.claude/settings.json`) and, anywhere ULTRON appends to a user-editable file, adopt Stash's explicit `<!-- BEGIN/END ultron -->` marker discipline.
    - **Effort:** Small (audit + targeted hardening).
 
-### Tier 3 — Optional Zero-Coupling Interop with `strands-agents/stash`
+---
 
-6. **Optional `--stash-dir <path>` Mount on Teams (`create-team --stash-dir` / `set-stash`)**
+### Tier 3 — Optional Zero-Coupling Interop with `strands-agents/stash` — **TENTATIVE**
+
+6. **[TENTATIVE] Optional `--stash-dir <path>` Mount on Teams (`create-team --stash-dir` / `set-stash`)**
    - **Use Case:** Teams operating in AWS/enterprise environments that *already* run `strands-agents/stash` (for Bedrock AgentCore Memory, Bedrock KBs, or MCP tool result caching) want ULTRON roles to query that mount seamlessly.
-   - **Design:** Store an optional `stash_dir` path in `team.json`. During `render_spawn`:
+   - **Design:** Store an optional host-local `stash_dir` path in `team.json` (same host-local semantics as `--target-repo`). During `render_spawn`:
      - Inject a short pointer in `role_context.generated.md` (`Shared Stash Mount: <stash_dir> — read _sources/*.md before querying`).
      - On sandboxed harnesses (`claude-code`, `codex`, `dsh`), pass `--add-dir <stash_dir>` (or read-only access) so roles can `ls`/`cat`/`grep`/`jq` the mount cleanly without ULTRON ever depending on or starting the Stash daemon.
    - **Effort:** Small–Medium (~100 LOC across `core.py` + adapter tests).
 
 ---
 
-## 6. Recommended Next Step
+## 6. Current Status & Next Steps
 
-If we want to ship the highest ROI slice first:
-- **Phase A (Tier 1):** Implement **#1 (`view --tail` / `--summary` / spill-to-file preview)** + **#2 (bounded Active Context Digest in `role_context.generated.md`)** + **#3 (structured 4-section lesson template)** in `ULTRON` and port to `TheHousePartyProtocol`. This directly cuts token burn and startup turns on *every* harness (local 9B models and frontier APIs alike) with zero new dependencies.
-- **Phase B (Tier 2 & Tier 3):** Add **Team Artifact Stash + `compact-cache`** and optional **`--stash-dir` interop** once Phase A is battle-tested.
+- **Phase A (Tier 1):** **Complete & verified** in both `ULTRON` (`bddd338`) and `TheHousePartyProtocol` (`2d936a0`).
+- **Phase B (Tier 2 & Tier 3):** **Tentative / deferred pending explicit go-ahead** — evaluate after real-world campaign usage of Tier 1 to confirm whether Team Artifact Stash or `--stash-dir` interop justifies the added surface area.
