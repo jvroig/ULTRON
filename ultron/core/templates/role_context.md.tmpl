@@ -28,6 +28,9 @@ Invoke it as `{{CORE_CMD}}`. Charters write its subcommands bare (`whois …`, `
 3. Check campaign status: if campaign is active (`"campaign": "active"` in `directory {{AGENT_ID}}`), arm your safety cron now (tool: `{{CRON_TOOL}}`).
 4. **Target Project Guidelines:** If assigned to an external target repository, inspect its developer guidelines (e.g. `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`, or `README.md`) before writing code or making commits. Follow its project-specific commit cadences (e.g. frequent small commits), verification requirements, and coding conventions alongside your ULTRON role assignment.
 
+## Active Context Digest
+{{ACTIVE_CONTEXT_DIGEST}}
+
 ## Chain-of-Command & Doorbell Rules
 {{ROUTING_SUMMARY}}
 
@@ -35,6 +38,11 @@ Invoke it as `{{CORE_CMD}}`. Charters write its subcommands bare (`whois …`, `
   - `global`: Universal lessons or announcements that benefit other teams. Written to stand alone (other teams cannot open your team threads, so never write "see T-xxx" to a team thread). Any role may create a global thread. Only `ultron-prime` can reclassify existing threads.
   - `team`: Internal tasks, reviews, and workflows for your team.
   - `personal`: Private notes and lessons for your future sessions.
+- **Structured Lesson Format (`--category lesson`):** Keep lessons dense and reusable using 4 concise sections:
+  - `## Key facts` (fact + evidence)
+  - `## Workflows` (reusable procedure)
+  - `## Decisions` (decision + revisit trigger)
+  - `## Diagnosis` (symptom → root cause)
 
 - **Doorbell:** resolve the target's address with `{{DOORBELL_RESOLVE_CMD}}`, then {{DOORBELL_CALL}}.
 - **Doorbell outside your team:** a parent or child team, or `ultron-prime`, may run on another harness, which your doorbell tool cannot reach. For them run `{{CORE_CMD}} doorbell <target_agent_id> "<message>" --from {{AGENT_ID}}` instead.

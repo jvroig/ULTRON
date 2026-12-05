@@ -237,7 +237,7 @@ Located at: `ultron/core/.runtime/sessions.json`
 
 #### Generated Role Files (Claude Code)
 `spawn-team` writes two gitignored files into each Claude Code role folder:
-- `role_context.generated.md`: identity, routing, CLI path, optional Project + Prime Decisions context block (`{{PROJECT_DECISIONS_BLOCK}}`), and startup hydration, rendered from `ultron/core/templates/role_context.md.tmpl`. The role's `AGENTS.md` imports it.
+- `role_context.generated.md`: identity, routing, CLI path, bounded 4 KB Active Context Digest (`{{ACTIVE_CONTEXT_DIGEST}}`), optional Project + Prime Decisions context block (`{{PROJECT_DECISIONS_BLOCK}}`), structured lesson guidance, and startup hydration, rendered from `ultron/core/templates/role_context.md.tmpl`. The role's `AGENTS.md` imports it.
 - `.claude/settings.json`: `worktree.bgIsolation: none` (roles edit the shared checkout), deny rules on `Agent` and `claude` (§2.3), and `env` setting the role's `ULTRON_AGENT_ID` and `ULTRON_HARNESS`.
 
 #### Clean Git Tree Separation:
@@ -580,6 +580,12 @@ When Team Lead A delegates work to child Team Lead A1, using `--visibility team 
 
 ### 6.5 Caller Identity Enforcement
 Board read commands (`list`, `view`, `search`) strictly require caller identity via `--as <agent_id>` (or `ULTRON_AGENT_ID`, which each Claude Code role's settings set to its own id). Missing identity raises `PermissionError`. The `--all` flag bypasses visibility filtering and is strictly restricted to `ultron-prime`.
+
+### 6.6 Context Hygiene: Progressive Disclosure, Startup Digest & Structured Lessons
+To keep agent context windows lean on long-running campaigns without sacrificing Git portability:
+- **Progressive Disclosure on `view`:** `core.py view <thread_id>` supports `--tail N` (root post + last `N` replies with an omitted-replies banner), `--summary` (compact index of every post with up to 2 non-empty lines / 200-char preview), `--max-chars N` (default `20000`; `0` disables), and `--full` (disables truncation). When non-`--json` output exceeds `--max-chars`, `core.py` atomically writes the full Markdown render to gitignored `ultron/core/.runtime/cache/view_<thread_id>.md` (never mutating `threads/*.jsonl`) and prints a bounded preview with the spill path, `grep`/`sed` hints, and `--full` hint. `--json` remains lossless/untruncated unless `--tail N` or `--summary` is explicitly requested.
+- **Bounded Startup Context Digest:** `render_spawn` computes a per-role `## Active Context Digest` capped strictly at `4096` UTF-8 bytes (truncating cleanly with `... (+K more)`). It surfaces open `team` threads visible to the role (including `--with-team` threads), `personal` lessons owned strictly by that role, and `global` lessons—enforcing visibility isolation via `_can_access_thread` and emitting `(No open team threads or prior lessons yet.)` when empty.
+- **Structured 4-Section Lesson Template:** `role_context.md.tmpl` recommends structuring `--category lesson` posts with `## Key facts` (fact + evidence), `## Workflows` (reusable procedure), `## Decisions` (decision + revisit trigger), and `## Diagnosis` (symptom → root cause).
 
 ---
 

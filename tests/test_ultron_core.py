@@ -4237,5 +4237,409 @@ class TestWorktreeIsolation(unittest.TestCase):
             self.assertIn("team committed", self._git(ext_repo, "log", "-1", "--oneline", "ultron/dirty-pod").stdout)
 
 
+class StashTier1ContextHygieneTests(unittest.TestCase):
+    """Comprehensive tests for Strands Stash Tier-1 context hygiene upgrades (AC-1..AC-12)."""
+
+    def setUp(self) -> None:
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmpdir.name)
+        (self.root / "ultron" / "core" / "threads").mkdir(parents=True)
+        (self.root / "ultron" / "hive").mkdir(parents=True)
+        shutil.copytree(
+            REPO_ROOT / "ultron" / "core" / "templates",
+            self.root / "ultron" / "core" / "templates",
+        )
+        self.core = UltronCore(repo_root=self.root)
+        self.core.register_prime("prime-uuid")
+        self.core.create_team(slug="alpha", name="Alpha", mission="Alpha mission")
+        self.core.add_role("alpha", "dev", "Dev", "Implement")
+        self.core.add_role("alpha", "qa", "QA", "Verify", write_tools=False)
+        self.core.create_team(slug="beta", name="Beta", mission="Beta mission")
+
+    def tearDown(self) -> None:
+        self._tmpdir.cleanup()
+
+    def _run_cli(self, argv: list[str]) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = ultron_main(["--root", str(self.root), *argv])
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_view_tail_modes_and_negative_validation(self) -> None:
+        t = self.core.create_thread(
+            author="alpha/lead",
+            title="Tail Test Thread",
+            category="task",
+            content="ROOT_CONTENT",
+            visibility="team",
+            team_slug="alpha",
+        )
+        tid = t["thread_id"]
+        for i in range(1, 6):
+            self.core.add_post(
+                thread_id=tid,
+                author="alpha/dev",
+                content=f"REPLY_{i}_BODY",
+            )
+
+        # --tail 2: root + omitted banner (3 omitted) + last 2 replies
+        rc, out, err = self._run_cli(["view", tid, "--as", "alpha/dev", "--tail", "2"])
+        self.assertEqual(rc, 0, err)
+        self.assertIn("ROOT_CONTENT", out)
+        self.assertIn("3 earlier replies omitted", out)
+        self.assertNotIn("REPLY_1_BODY", out)
+        self.assertNotIn("REPLY_3_BODY", out)
+        self.assertIn("REPLY_4_BODY", out)
+        self.assertIn("REPLY_5_BODY", out)
+
+        # --tail 0: root + omitted banner (5 omitted)
+        rc, out, err = self._run_cli(["view", tid, "--as", "alpha/dev", "--tail", "0"])
+        self.assertEqual(rc, 0, err)
+        self.assertIn("ROOT_CONTENT", out)
+        self.assertIn("5 earlier replies omitted", out)
+        self.assertNotIn("REPLY_5_BODY", out)
+
+        # --tail 10: all posts, no omitted banner
+        rc, out, err = self._run_cli(["view", tid, "--as", "alpha/dev", "--tail", "10"])
+        self.assertEqual(rc, 0, err)
+        self.assertIn("ROOT_CONTENT", out)
+        self.assertIn("REPLY_1_BODY", out)
+        self.assertIn("REPLY_5_BODY", out)
+        self.assertNotIn("omitted", out)
+
+        # --tail -1: fails loud with exit code 1
+        rc, out, err = self._run_cli(["view", tid, "--as", "alpha/dev", "--tail", "-1"])
+        self.assertEqual(rc, 1)
+        self.assertIn("[ULTRON Error]", err)
+        self.assertIn("--tail must be >= 0", err)
+
+    def test_view_summary_text_and_json_and_empty_post(self) -> None:
+        long_line = "X" * 250
+        t = self.core.create_thread(
+            author="alpha/lead",
+            title="Summary Thread",
+            category="spec",
+            content="\n\nFirst non-empty line\nSecond non-empty line\nThird line hidden",
+            visibility="team",
+            team_slug="alpha",
+            tags="spec,tier1",
+        )
+        tid = t["thread_id"]
+        # Append a blank-content post directly to JSONL to exercise empty-post resilience
+        jsonl_path = self.root / "ultron" / "core" / "threads" / f"{tid}.jsonl"
+        with open(jsonl_path, "a", encoding="utf-8") as f:
+            f.write(
+                json.dumps(
+                    {
+                        "type": "post",
+                        "thread_id": tid,
+                        "post_id": "p-blank001",
+                        "event_id": "e-blank001",
+                        "author": "alpha/dev",
+                        "author_id": "",
+                        "content": "   \n\n  ",
+                        "created_at": "2026-12-05T09:00:01Z",
+                        "parent_post_id": t["post_id"],
+                        "tags": "",
+                    }
+                )
+                + "\n"
+            )
+        self.core.add_post(thread_id=tid, author="alpha/qa", content=long_line, tags="qa")
+
+        rc, out, err = self._run_cli(["view", tid, "--as", "alpha/dev", "--summary"])
+        self.assertEqual(rc, 0, err)
+        self.assertIn("[tags: spec,tier1]", out)
+        self.assertIn("First non-empty line | Second non-empty line...", out)
+        self.assertNotIn("Third line hidden", out)
+        self.assertIn("(empty)", out)
+        self.assertIn("[tags: qa]", out)
+        self.assertIn(("X" * 197) + "...", out)
+        self.assertNotIn("X" * 201, out)
+
+        # --summary --tail 1 composes cleanly
+        rc, out_t, err = self._run_cli(["view", tid, "--as", "alpha/dev", "--summary", "--tail", "1"])
+        self.assertEqual(rc, 0, err)
+        self.assertIn("1 earlier reply omitted", out_t)
+        self.assertIn("[tags: qa]", out_t)
+        self.assertNotIn("(empty)", out_t)
+
+        # --summary --json emits structured summary JSON
+        rc, out_j, err = self._run_cli(["view", tid, "--as", "alpha/dev", "--summary", "--json"])
+        self.assertEqual(rc, 0, err)
+        data = json.loads(out_j)
+        self.assertEqual(len(data["posts"]), 3)
+        self.assertEqual(data["posts"][0]["tags"], "spec,tier1")
+        self.assertEqual(
+            data["posts"][0]["preview"],
+            "First non-empty line | Second non-empty line...",
+        )
+        self.assertEqual(data["posts"][1]["preview"], "(empty)")
+        self.assertEqual(len(data["posts"][2]["preview"]), 200)
+        self.assertNotIn("content", data["posts"][0])
+
+    def test_view_max_chars_spill_preview_and_jsonl_immutability(self) -> None:
+        t = self.core.create_thread(
+            author="alpha/lead",
+            title="Large Spill Thread",
+            category="task",
+            content="ROOT_MARKER: initial requirements.",
+            visibility="team",
+            team_slug="alpha",
+        )
+        tid = t["thread_id"]
+        for i in range(1, 15):
+            self.core.add_post(
+                thread_id=tid,
+                author="alpha/dev",
+                content=f"REPLY_{i:02d}_MARKER: " + ("payload " * 80),
+            )
+
+        jsonl_path = self.root / "ultron" / "core" / "threads" / f"{tid}.jsonl"
+        before_bytes = jsonl_path.read_bytes()
+
+        max_chars = 2500
+        rc, out, err = self._run_cli(
+            ["view", tid, "--as", "alpha/dev", "--max-chars", str(max_chars)]
+        )
+        self.assertEqual(rc, 0, err)
+        # Strict budget invariant (excluding trailing newline from print)
+        preview_text = out.rstrip("\n")
+        self.assertLessEqual(len(preview_text), max_chars)
+        self.assertIn("ROOT_MARKER", preview_text)
+        self.assertIn("REPLY_14_MARKER", preview_text)
+        self.assertIn("Output truncated", preview_text)
+        self.assertIn("Full thread saved to:", preview_text)
+        self.assertIn("grep -n", preview_text)
+        self.assertIn("sed -n", preview_text)
+        self.assertIn("--full", preview_text)
+
+        spill_path = self.core.runtime_dir / "cache" / f"view_{tid}.md"
+        self.assertTrue(spill_path.is_file())
+        spill_content = spill_path.read_text(encoding="utf-8")
+        self.assertIn("ROOT_MARKER", spill_content)
+        for i in range(1, 15):
+            self.assertIn(f"REPLY_{i:02d}_MARKER", spill_content)
+
+        # JSONL source file is byte-for-byte untouched
+        self.assertEqual(jsonl_path.read_bytes(), before_bytes)
+
+        # Pathologically tiny --max-chars still emits spill path and --full hint
+        rc, tiny_out, err = self._run_cli(
+            ["view", tid, "--as", "alpha/dev", "--max-chars", "50"]
+        )
+        self.assertEqual(rc, 0, err)
+        self.assertIn(str(spill_path), tiny_out)
+        self.assertIn("--full", tiny_out)
+
+        # Negative --max-chars fails loud
+        rc, _, err = self._run_cli(["view", tid, "--as", "alpha/dev", "--max-chars", "-5"])
+        self.assertEqual(rc, 1)
+        self.assertIn("[ULTRON Error]", err)
+        self.assertIn("--max-chars must be >= 0", err)
+
+    def test_view_full_and_max_chars_zero_no_spill(self) -> None:
+        t = self.core.create_thread(
+            author="alpha/lead",
+            title="No Spill Thread",
+            category="task",
+            content="A" * 25000,
+            visibility="team",
+            team_slug="alpha",
+        )
+        tid = t["thread_id"]
+        spill_path = self.core.runtime_dir / "cache" / f"view_{tid}.md"
+
+        rc, out_full, err = self._run_cli(["view", tid, "--as", "alpha/dev", "--full"])
+        self.assertEqual(rc, 0, err)
+        self.assertIn("A" * 25000, out_full)
+        self.assertFalse(spill_path.exists())
+
+        rc, out_zero, err = self._run_cli(["view", tid, "--as", "alpha/dev", "--max-chars", "0"])
+        self.assertEqual(rc, 0, err)
+        self.assertIn("A" * 25000, out_zero)
+        self.assertFalse(spill_path.exists())
+
+    def test_view_json_lossless_and_tail_metadata(self) -> None:
+        t = self.core.create_thread(
+            author="alpha/lead",
+            title="JSON Contract Thread",
+            category="task",
+            content="Z" * 25000,
+            visibility="team",
+            team_slug="alpha",
+        )
+        tid = t["thread_id"]
+        for i in range(1, 5):
+            self.core.add_post(thread_id=tid, author="alpha/dev", content=f"R{i}")
+
+        spill_path = self.core.runtime_dir / "cache" / f"view_{tid}.md"
+
+        # Default --json is lossless and never spills regardless of --max-chars
+        rc, out, err = self._run_cli(
+            ["view", tid, "--as", "alpha/dev", "--json", "--max-chars", "500"]
+        )
+        self.assertEqual(rc, 0, err)
+        data = json.loads(out)
+        self.assertEqual(len(data["posts"]), 5)
+        self.assertEqual(data["posts"][0]["content"], "Z" * 25000)
+        self.assertFalse(spill_path.exists())
+
+        # --tail N --json slices posts and includes total_posts and omitted_posts
+        rc, out_t, err = self._run_cli(
+            ["view", tid, "--as", "alpha/dev", "--json", "--tail", "2"]
+        )
+        self.assertEqual(rc, 0, err)
+        data_t = json.loads(out_t)
+        self.assertEqual(len(data_t["posts"]), 3)
+        self.assertEqual(data_t["total_posts"], 5)
+        self.assertEqual(data_t["omitted_posts"], 2)
+        self.assertEqual(data_t["posts"][-1]["content"], "R4")
+
+    def test_skill_quick_reference_mentions_view_flags(self) -> None:
+        rc, out, err = self._run_cli(["--skill"])
+        self.assertEqual(rc, 0, err)
+        self.assertIn("view <thread_id>", out)
+        self.assertIn("--tail N", out)
+        self.assertIn("--summary", out)
+        self.assertIn("--full", out)
+
+    def test_startup_context_digest_empty_state_and_lesson_template(self) -> None:
+        specs = self.core.render_spawn("alpha", role="dev", harness="antigravity")
+        self.assertEqual(len(specs), 1)
+        role_ctx = specs[0]["role_context"]
+        self.assertIn("## Active Context Digest\n(No open team threads or prior lessons yet.)", role_ctx)
+        # AC-11: 4-section structured lesson template
+        self.assertIn("## Key facts", role_ctx)
+        self.assertIn("## Workflows", role_ctx)
+        self.assertIn("## Decisions", role_ctx)
+        self.assertIn("## Diagnosis", role_ctx)
+
+    def test_startup_context_digest_populated_and_visibility_isolation(self) -> None:
+        # Open alpha team thread with reply
+        t_open = self.core.create_thread(
+            author="alpha/lead",
+            title="Alpha Open Task",
+            category="task",
+            content="Start",
+            visibility="team",
+            team_slug="alpha",
+        )
+        self.core.add_post(thread_id=t_open["thread_id"], author="alpha/dev", content="Working")
+
+        # Resolved alpha team thread (must be excluded)
+        t_resolved = self.core.create_thread(
+            author="alpha/lead",
+            title="Alpha Resolved Task",
+            category="task",
+            content="Done",
+            visibility="team",
+            team_slug="alpha",
+        )
+        self.core.set_thread_status(t_resolved["thread_id"], "resolved", as_agent="alpha/lead")
+
+        # Shared cross-team thread (beta <-> alpha, must appear in alpha)
+        t_shared = self.core.create_thread(
+            author="beta/lead",
+            title="Shared Beta-Alpha Handoff",
+            category="spec",
+            content="Cross-team",
+            visibility="team",
+            team_slug="beta",
+            with_team="alpha",
+        )
+
+        # Private beta team thread (must NOT leak to alpha)
+        t_beta_only = self.core.create_thread(
+            author="beta/lead",
+            title="Beta Secret Roadmap",
+            category="task",
+            content="Secret",
+            visibility="team",
+            team_slug="beta",
+        )
+
+        # Personal lessons for alpha/dev and alpha/qa
+        t_dev_lesson = self.core.create_thread(
+            author="alpha/dev",
+            title="Dev Private Lesson",
+            category="lesson",
+            content="## Key facts\n- Dev only",
+            visibility="personal",
+        )
+        t_qa_lesson = self.core.create_thread(
+            author="alpha/qa",
+            title="QA Private Lesson",
+            category="lesson",
+            content="## Key facts\n- QA only",
+            visibility="personal",
+        )
+
+        # Global lesson
+        t_global_lesson = self.core.create_thread(
+            author="ultron-prime",
+            title="Global Testing Standard",
+            category="lesson",
+            content="## Workflows\n- Always run -W error",
+            visibility="global",
+        )
+
+        specs_by_role = {
+            s["role"]: s["role_context"]
+            for s in self.core.render_spawn("alpha", harness="antigravity")
+        }
+        dev_ctx = specs_by_role["dev"]
+        qa_ctx = specs_by_role["qa"]
+
+        # AC-8: Open team threads (with post count & last author), shared thread, personal lesson, global lesson
+        self.assertIn(f"`{t_open['thread_id']}` [task] Alpha Open Task (2 posts, last: @alpha/dev)", dev_ctx)
+        self.assertIn(f"`{t_shared['thread_id']}` [spec] Shared Beta-Alpha Handoff (1 posts, last: @beta/lead)", dev_ctx)
+        self.assertIn(f"`{t_dev_lesson['thread_id']}` Dev Private Lesson", dev_ctx)
+        self.assertIn(f"`{t_global_lesson['thread_id']}` Global Testing Standard", dev_ctx)
+
+        # Resolved thread excluded
+        self.assertNotIn("Alpha Resolved Task", dev_ctx)
+
+        # AC-9: Strict visibility isolation
+        self.assertNotIn("QA Private Lesson", dev_ctx)
+        self.assertNotIn("Beta Secret Roadmap", dev_ctx)
+        self.assertIn(f"`{t_qa_lesson['thread_id']}` QA Private Lesson", qa_ctx)
+        self.assertNotIn("Dev Private Lesson", qa_ctx)
+        self.assertNotIn(t_beta_only["thread_id"], qa_ctx)
+
+    def test_startup_context_digest_strict_utf8_byte_cap(self) -> None:
+        # Create 60 open team threads with multi-byte UTF-8 titles (CJK, em-dash, emoji)
+        for i in range(60):
+            self.core.create_thread(
+                author="alpha/lead",
+                title=f"任务 #{i:02d} — 🚀 上下文卫生测试与字节上限验证",
+                category="task",
+                content="body",
+                visibility="team",
+                team_slug="alpha",
+            )
+
+        all_threads = self.core._load_all_threads_unlocked()
+        digest = UltronCore._build_active_context_digest("alpha/dev", all_threads)
+        digest_bytes = digest.encode("utf-8")
+        self.assertLessEqual(len(digest_bytes), 4096)
+        # Valid UTF-8 round-trip
+        self.assertEqual(digest_bytes.decode("utf-8"), digest)
+
+        # Exact omitted count K matches 60 - rendered item lines
+        item_lines = [ln for ln in digest.splitlines() if ln.startswith("- `")]
+        expected_omitted = 60 - len(item_lines)
+        self.assertGreater(expected_omitted, 0)
+        self.assertTrue(
+            digest.endswith(f"... (+{expected_omitted} more)"),
+            f"Expected exact omitted footer '(+{expected_omitted} more)', got tail: {digest[-80:]!r}",
+        )
+
+        # Edge cases: max_bytes == 0 and negative max_bytes
+        self.assertEqual(UltronCore._build_active_context_digest("alpha/dev", all_threads, max_bytes=0), "")
+        with self.assertRaises(ValueError):
+            UltronCore._build_active_context_digest("alpha/dev", all_threads, max_bytes=-1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -46,6 +46,11 @@ ULTRON_DIR = CORE_DIR.parent
 DEFAULT_REPO_ROOT = ULTRON_DIR.parent
 TEMPLATES_DIR = CORE_DIR / "templates"
 
+DEFAULT_VIEW_MAX_CHARS = 20000
+DEFAULT_CONTEXT_DIGEST_MAX_BYTES = 4096
+EMPTY_CONTEXT_DIGEST = "(No open team threads or prior lessons yet.)"
+VIEW_SUMMARY_PREVIEW_MAX_CHARS = 200
+
 SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$")
 PLACEHOLDER_RE = re.compile(r"\{\{([A-Z0-9_]+)\}\}")
 
@@ -516,6 +521,26 @@ def atomic_write_json(target_path: Path, data: Any) -> None:
                 pass
 
 
+def atomic_write_text(target_path: Path, text: str) -> None:
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = target_path.with_name(
+        f".{target_path.name}.tmp.{os.getpid()}.{os.urandom(3).hex()}"
+    )
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, target_path)
+        _fsync_dir(target_path.parent)
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+
 def append_jsonl_event(target_path: Path, event: Mapping[str, Any]) -> None:
     target_path.parent.mkdir(parents=True, exist_ok=True)
     line = json.dumps(event, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
@@ -642,6 +667,7 @@ class HarnessAdapter:
                 "DOORBELL_CALL": self.doorbell_call_for(core, ctx),
                 "TOOL_DOORBELL": self.tools["doorbell"],
                 "CRON_TOOL": self.cron_tool,
+                "ACTIVE_CONTEXT_DIGEST": ctx.get("active_context_digest", EMPTY_CONTEXT_DIGEST),
                 "PROJECT_DECISIONS_BLOCK": ctx.get("project_decisions_block", ""),
                 "CHARTERS_BLOCK": self.charters_block(ctx),
             },
@@ -4543,6 +4569,7 @@ class UltronCore:
             project_decisions_block = self._format_spawn_context_block(
                 bound_proj, relevant_decisions
             )
+            all_threads = self._load_all_threads_unlocked()
 
         specs: List[Dict[str, Any]] = []
 
@@ -4583,6 +4610,7 @@ class UltronCore:
                 effective_target_repo = r.get("target_repo") or ""
 
             role_adapter = harness_adapter(r.get("raw_harness") or default_harness)
+            active_context_digest = self._build_active_context_digest(aid, all_threads)
             ctx: Dict[str, Any] = {
                 "agent_id": aid,
                 "role": r,
@@ -4594,6 +4622,7 @@ class UltronCore:
                 "role_workspace_rel": role_ws_rel,
                 "role_charter": role_charter,
                 "inherited_charters": inherited_charters,
+                "active_context_digest": active_context_digest,
                 "project_decisions_block": project_decisions_block,
                 "routing_summary": routing_summary,
                 "read_only": not bool(r["write_tools"]),
@@ -5570,6 +5599,112 @@ class UltronCore:
             owner = (thread_obj.get("owner_agent") or "").lower()
             return viewer_id.lower() == owner
         return False
+
+    @classmethod
+    def _build_active_context_digest(
+        cls,
+        agent_id: str,
+        all_threads: List[Dict[str, Any]],
+        max_bytes: int = DEFAULT_CONTEXT_DIGEST_MAX_BYTES,
+    ) -> str:
+        if max_bytes < 0:
+            raise ValueError("max_bytes must be >= 0.")
+        if max_bytes == 0:
+            return ""
+
+        open_team = [
+            t
+            for t in all_threads
+            if (t.get("visibility") or "").lower() == "team"
+            and (t.get("status") or "").lower() == "open"
+            and cls._can_access_thread(agent_id, False, t)
+        ]
+        personal_lessons = [
+            t
+            for t in all_threads
+            if (t.get("visibility") or "").lower() == "personal"
+            and (t.get("category") or "").lower() == "lesson"
+            and cls._can_access_thread(agent_id, False, t)
+        ]
+        global_lessons = [
+            t
+            for t in all_threads
+            if (t.get("visibility") or "").lower() == "global"
+            and (t.get("category") or "").lower() == "lesson"
+        ]
+
+        sections: List[Tuple[str, List[str]]] = []
+        if open_team:
+            team_lines = []
+            for t in open_team:
+                posts = t.get("posts") or []
+                post_count = t.get("post_count", len(posts))
+                last_author = posts[-1]["author"] if posts else t.get("author", "")
+                team_lines.append(
+                    f"- `{t['id']}` [{t['category']}] {t['title']} ({post_count} posts, last: @{last_author})"
+                )
+            sections.append(("### Open Team Threads", team_lines))
+        if personal_lessons:
+            sections.append(
+                (
+                    "### Personal Lessons",
+                    [f"- `{t['id']}` {t['title']}" for t in personal_lessons],
+                )
+            )
+        if global_lessons:
+            sections.append(
+                (
+                    "### Global Lessons",
+                    [f"- `{t['id']}` {t['title']}" for t in global_lessons],
+                )
+            )
+
+        if not sections:
+            if len(EMPTY_CONTEXT_DIGEST.encode("utf-8")) <= max_bytes:
+                return EMPTY_CONTEXT_DIGEST
+            return _truncate_utf8_bytes(EMPTY_CONTEXT_DIGEST, max_bytes)
+
+        total_items = sum(len(items) for _, items in sections)
+        rendered_items = 0
+        out_lines: List[str] = []
+        truncated = False
+
+        for header, items in sections:
+            header_prefix: List[str] = []
+            if out_lines:
+                header_prefix.append("")
+            header_prefix.append(header)
+
+            for item_idx, item_line in enumerate(items):
+                remaining_after = total_items - (rendered_items + 1)
+                candidate_lines = (
+                    out_lines + (header_prefix if item_idx == 0 else []) + [item_line]
+                )
+                candidate_text = "\n".join(candidate_lines)
+                footer = f"\n... (+{remaining_after} more)" if remaining_after > 0 else ""
+                if len((candidate_text + footer).encode("utf-8")) <= max_bytes:
+                    if item_idx == 0:
+                        out_lines.extend(header_prefix)
+                    out_lines.append(item_line)
+                    rendered_items += 1
+                else:
+                    truncated = True
+                    break
+            if truncated:
+                break
+
+        if truncated:
+            omitted = total_items - rendered_items
+            footer_line = f"... (+{omitted} more)"
+            if out_lines:
+                result = "\n".join(out_lines) + "\n" + footer_line
+            else:
+                result = footer_line
+            if len(result.encode("utf-8")) > max_bytes:
+                return _truncate_utf8_bytes(result, max_bytes)
+            return result
+
+        return "\n".join(out_lines)
 
     def _resolve_thread_path_unlocked(self, thread_ref: str | int) -> Optional[Path]:
         raw = str(thread_ref).strip()
@@ -7002,28 +7137,226 @@ def format_scope_badge(t: Mapping[str, Any]) -> str:
     return "global"
 
 
-def format_thread_view(thread: Dict[str, Any]) -> str:
-    lines = ["=" * 84]
-    lines.append(f"THREAD {thread['id']}: {thread['title']}")
-    lines.append(
-        f"Scope: [{format_scope_badge(thread)}] | Category: [{thread['category'].upper()}] | "
-        f"Status: [{thread['status'].upper()}] | By: {thread['author']} ({thread['created_at'][:19]})"
+def _truncate_utf8_bytes(text: str, max_bytes: int) -> str:
+    if max_bytes <= 0:
+        return ""
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text
+    return encoded[:max_bytes].decode("utf-8", errors="ignore")
+
+
+def _slice_thread_posts(
+    posts: Sequence[Mapping[str, Any]], tail: Optional[int]
+) -> Tuple[List[Mapping[str, Any]], int]:
+    """Slice posts to root + last `tail` replies. Returns (selected_posts, omitted_count)."""
+    if tail is not None and tail < 0:
+        raise ValueError("--tail must be >= 0.")
+    post_list = list(posts)
+    if tail is None or len(post_list) <= 1 + tail:
+        return post_list, 0
+    if tail == 0:
+        return [post_list[0]], len(post_list) - 1
+    omitted = len(post_list) - 1 - tail
+    return [post_list[0], *post_list[-tail:]], omitted
+
+
+def _format_post_preview(
+    content: Any, max_chars: int = VIEW_SUMMARY_PREVIEW_MAX_CHARS
+) -> str:
+    non_empty = [line.strip() for line in str(content or "").splitlines() if line.strip()]
+    if not non_empty:
+        return "(empty)"
+    has_more = len(non_empty) > 2
+    preview = " | ".join(non_empty[:2])
+    if len(preview) > max_chars:
+        return preview[: max_chars - 3] + "..."
+    if has_more and not preview.endswith("..."):
+        if len(preview) + 3 > max_chars:
+            return preview[: max_chars - 3] + "..."
+        return preview + "..."
+    return preview
+
+
+def _format_thread_header(thread: Mapping[str, Any]) -> str:
+    lines = [
+        "=" * 84,
+        f"THREAD {thread['id']}: {thread['title']}",
+        (
+            f"Scope: [{format_scope_badge(thread)}] | Category: [{thread['category'].upper()}] | "
+            f"Status: [{thread['status'].upper()}] | By: {thread['author']} ({thread['created_at'][:19]})"
+        ),
+        "=" * 84,
+    ]
+    return "\n".join(lines)
+
+
+def _format_single_post(post: Mapping[str, Any]) -> str:
+    reply_info = (
+        f" (reply to {post['parent_post_id']})" if post.get("parent_post_id") else ""
     )
-    lines.append("=" * 84)
-    for post in thread.get("posts", []):
-        reply_info = (
-            f" (reply to {post['parent_post_id']})" if post.get("parent_post_id") else ""
-        )
-        lines.append(
-            f"\n--- Post {post['id']} by @{post['author']}{reply_info} at {post['created_at'][:19]} ---"
-        )
-        if post.get("tags"):
-            lines.append(f"Tags: [{post['tags']}]")
-        lines.append("")
-        for line in post["content"].splitlines():
-            lines.append(f"  {line}")
+    lines = [
+        f"--- Post {post['id']} by @{post['author']}{reply_info} at {post['created_at'][:19]} ---"
+    ]
+    if post.get("tags"):
+        lines.append(f"Tags: [{post['tags']}]")
+    lines.append("")
+    for line in str(post.get("content", "")).splitlines():
+        lines.append(f"  {line}")
+    return "\n".join(lines)
+
+
+def _format_summary_post(post: Mapping[str, Any]) -> str:
+    tags_part = f" [tags: {post['tags']}]" if post.get("tags") else ""
+    created = str(post.get("created_at") or "")[:19]
+    return (
+        f"- [{post['id']}] @{post['author']} ({created}){tags_part}\n"
+        f"  {_format_post_preview(post.get('content', ''))}"
+    )
+
+
+def _omitted_replies_banner(
+    omitted: int, reason: str = "pass --full to view all"
+) -> str:
+    noun = "reply" if omitted == 1 else "replies"
+    return f"... [{omitted} earlier {noun} omitted — {reason}] ..."
+
+
+def format_thread_view(thread: Dict[str, Any], tail: Optional[int] = None) -> str:
+    posts, omitted = _slice_thread_posts(thread.get("posts", []), tail)
+    lines = [_format_thread_header(thread)]
+    for idx, post in enumerate(posts):
+        lines.append("\n" + _format_single_post(post))
+        if idx == 0 and omitted > 0:
+            lines.append("\n" + _omitted_replies_banner(omitted))
     lines.append("\n" + "=" * 84)
     return "\n".join(lines)
+
+
+def format_thread_summary(
+    thread: Mapping[str, Any], tail: Optional[int] = None
+) -> str:
+    all_posts = thread.get("posts", [])
+    posts, omitted = _slice_thread_posts(all_posts, tail)
+    lines = [_format_thread_header(thread)]
+    lines.append(f"Summary ({len(all_posts)} posts total):")
+    for idx, post in enumerate(posts):
+        lines.append(_format_summary_post(post))
+        if idx == 0 and omitted > 0:
+            lines.append(f"  {_omitted_replies_banner(omitted)}")
+    lines.append("=" * 84)
+    return "\n".join(lines)
+
+
+def render_view_with_spill(
+    thread: Dict[str, Any],
+    runtime_dir: Path,
+    tail: Optional[int] = None,
+    summary: bool = False,
+    max_chars: int = DEFAULT_VIEW_MAX_CHARS,
+    full: bool = False,
+    as_agent: Optional[str] = None,
+) -> Tuple[str, Optional[Path]]:
+    if tail is not None and tail < 0:
+        raise ValueError("--tail must be >= 0.")
+    if max_chars < 0:
+        raise ValueError("--max-chars must be >= 0.")
+
+    rendered = (
+        format_thread_summary(thread, tail=tail)
+        if summary
+        else format_thread_view(thread, tail=tail)
+    )
+    if full or max_chars == 0 or len(rendered) <= max_chars:
+        return rendered, None
+
+    safe_tid = Path(str(thread["id"])).name
+    spill_path = runtime_dir / "cache" / f"view_{safe_tid}.md"
+    atomic_write_text(spill_path, format_thread_markdown(thread))
+
+    full_chars = len(rendered)
+    all_posts = list(thread.get("posts", []))
+    total_posts = len(all_posts)
+    header = _format_thread_header(thread)
+
+    def _make_spill_footer(omitted_count: int) -> str:
+        return "\n".join(
+            [
+                "=" * 84,
+                f"Output truncated ({full_chars} chars > {max_chars} limit; {omitted_count} of {total_posts} posts omitted)",
+                f"Full thread saved to: {spill_path}",
+                f'Inspect: grep -n "^## " {spill_path}  |  sed -n "1,120p" {spill_path}',
+                "Or re-run with: --full",
+                "=" * 84,
+            ]
+        )
+
+    worst_footer = _make_spill_footer(total_posts)
+    min_full_envelope = len(header) + len(worst_footer) + 4
+    if max_chars < min_full_envelope:
+        minimal = "\n".join(
+            [
+                f"THREAD {thread['id']}: {thread['title']}",
+                f"Output truncated ({full_chars} chars > {max_chars} limit; {total_posts} of {total_posts} posts omitted)",
+                f"Full thread saved to: {spill_path}",
+                f'Inspect: grep -n "^## " {spill_path}  |  sed -n "1,120p" {spill_path}',
+                "Or re-run with: --full",
+            ]
+        )
+        return minimal, spill_path
+
+    body_budget = max_chars - len(header) - len(worst_footer) - 4
+    formatter = _format_summary_post if summary else _format_single_post
+
+    if not all_posts:
+        actual_footer = _make_spill_footer(0)
+        return f"{header}\n\n{actual_footer}", spill_path
+
+    root_str = formatter(all_posts[0])
+    replies = all_posts[1:]
+    included_tail: List[str] = []
+    omitted_replies = len(replies)
+
+    if len(root_str) > body_budget:
+        trunc_suffix = "\n  ... [root post truncated; see full file below]"
+        if body_budget > len(trunc_suffix):
+            root_str = root_str[: body_budget - len(trunc_suffix)].rstrip() + trunc_suffix
+        else:
+            root_str = trunc_suffix.strip()[:body_budget]
+        body_parts = [root_str]
+    else:
+        tail_rev: List[str] = []
+        for reply in reversed(replies):
+            r_str = formatter(reply)
+            cand_rev = tail_rev + [r_str]
+            cand_omitted = len(replies) - len(cand_rev)
+            cand_parts = [root_str]
+            if cand_omitted > 0:
+                cand_parts.append(
+                    _omitted_replies_banner(
+                        cand_omitted, reason="full thread saved to cache below"
+                    )
+                )
+            cand_parts.extend(reversed(cand_rev))
+            if len("\n\n".join(cand_parts)) <= body_budget:
+                tail_rev = cand_rev
+            else:
+                break
+        included_tail = list(reversed(tail_rev))
+        omitted_replies = len(replies) - len(included_tail)
+        body_parts = [root_str]
+        if omitted_replies > 0:
+            banner = _omitted_replies_banner(
+                omitted_replies, reason="full thread saved to cache below"
+            )
+            if len("\n\n".join([*body_parts, banner, *included_tail])) <= body_budget:
+                body_parts.append(banner)
+        body_parts.extend(included_tail)
+
+    body = "\n\n".join(body_parts)
+    actual_footer = _make_spill_footer(omitted_replies)
+    preview = f"{header}\n\n{body}\n\n{actual_footer}" if body else f"{header}\n\n{actual_footer}"
+    return preview, spill_path
 
 
 def format_thread_markdown(thread: Mapping[str, Any]) -> str:
@@ -7102,7 +7435,7 @@ Invoke as: `python3 ultron/core/core.py <command> [args]`
 
 ## 2. Board Reads & Search
   python3 ultron/core/core.py list --as <team>/<role> [--visibility personal|team|global] [--status open|resolved]
-  python3 ultron/core/core.py view <thread_id> --as <team>/<role>
+  python3 ultron/core/core.py view <thread_id> --as <team>/<role> [--tail N] [--summary] [--max-chars N] [--full]
   python3 ultron/core/core.py search "<query>" --as <team>/<role>
 
 ## 3. Board Writes (--as aliases --author; --body aliases --content)
@@ -7580,6 +7913,31 @@ def build_parser() -> argparse.ArgumentParser:
         dest="show_all",
         action="store_true",
         help="Unfiltered view (ULTRON PRIME / Curator)",
+    )
+    p_vw.add_argument(
+        "--tail",
+        type=int,
+        default=None,
+        help="Render root post plus the last N replies (>= 0)",
+    )
+    p_vw.add_argument(
+        "--summary",
+        action="store_true",
+        default=False,
+        help="Render a compact index of posts in the thread",
+    )
+    p_vw.add_argument(
+        "--max-chars",
+        dest="max_chars",
+        type=int,
+        default=DEFAULT_VIEW_MAX_CHARS,
+        help=f"Max stdout chars before spilling full Markdown to cache (default: {DEFAULT_VIEW_MAX_CHARS}; 0 disables)",
+    )
+    p_vw.add_argument(
+        "--full",
+        action="store_true",
+        default=False,
+        help="Disable truncation and cache spilling (equivalent to --max-chars 0)",
     )
 
     # export-thread
@@ -8396,6 +8754,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                     )
 
         elif cmd == "view":
+            if args.tail is not None and args.tail < 0:
+                raise ValueError("--tail must be >= 0.")
+            if args.max_chars < 0:
+                raise ValueError("--max-chars must be >= 0.")
             thread = core.get_thread(
                 thread_id=args.thread_id,
                 as_agent=args.as_agent,
@@ -8408,9 +8770,41 @@ def main(argv: Optional[List[str]] = None) -> int:
                 )
                 return 1
             if args.json:
-                print(json.dumps(thread, indent=2, sort_keys=True))
+                if args.tail is None and not args.summary:
+                    print(json.dumps(thread, indent=2, sort_keys=True))
+                else:
+                    payload = dict(thread)
+                    all_posts = list(thread.get("posts", []))
+                    selected, omitted = _slice_thread_posts(all_posts, args.tail)
+                    if args.summary:
+                        payload["posts"] = [
+                            {
+                                "id": p.get("id", ""),
+                                "author": p.get("author", ""),
+                                "created_at": p.get("created_at", ""),
+                                "parent_post_id": p.get("parent_post_id"),
+                                "tags": p.get("tags", ""),
+                                "preview": _format_post_preview(p.get("content", "")),
+                            }
+                            for p in selected
+                        ]
+                    else:
+                        payload["posts"] = list(selected)
+                    if args.tail is not None:
+                        payload["total_posts"] = len(all_posts)
+                        payload["omitted_posts"] = omitted
+                    print(json.dumps(payload, indent=2, sort_keys=True))
             else:
-                print(format_thread_view(thread))
+                out_text, _ = render_view_with_spill(
+                    thread=thread,
+                    runtime_dir=core.runtime_dir,
+                    tail=args.tail,
+                    summary=args.summary,
+                    max_chars=args.max_chars,
+                    full=args.full,
+                    as_agent=args.as_agent,
+                )
+                print(out_text)
 
         elif cmd == "export-thread":
             fmt = "json" if getattr(args, "json", False) and args.format == "md" else args.format
