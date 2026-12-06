@@ -179,7 +179,7 @@ class UltronCoreTestCase(unittest.TestCase):
             role="auditor",
             title="Security Auditor",
             responsibilities="Audit code with zero write privileges",
-            model="flash_lite",
+            model="gemini-4-hydrogen-medium",
             write_tools=False,
         )
         charter_file = self.root / "ultron" / "hive" / "core-eng" / "AGENTS.md"
@@ -809,7 +809,7 @@ class UltronCoreTestCase(unittest.TestCase):
             bp_info = self.core.get_blueprint(bp_slug)
             self.assertEqual(bp_info["role_names"], ["lead", "explorer", "analyst", "critic"])
             for role in bp_info["roles"]:
-                self.assertEqual(role["default_model"], "medium")
+                self.assertIn(role["recommended_tier"], ("small", "medium", "large"))
 
             bp_dir = REPO_ROOT / "ultron" / "core" / "blueprints" / bp_slug
             for tmpl_path in [bp_dir / "team_agents.md.tmpl", *sorted((bp_dir / "roles").glob("*.md.tmpl"))]:
@@ -832,7 +832,7 @@ class UltronCoreTestCase(unittest.TestCase):
                 self.assertNotIn("{{", prompt, msg=f"Unrendered placeholder in {bp_slug}/{r_slug}")
                 self.assertIn(f"{team_slug}/{r_slug}", prompt)
                 self.assertEqual(agy_specs[r_slug]["antigravity_model"], "")
-                self.assertEqual(cc_specs[r_slug]["claude_model"], "sonnet")
+                self.assertEqual(cc_specs[r_slug]["claude_model"], "")
 
     def test_ui_studio_blueprint_renders_cleanly_and_enforces_read_only_critic(self) -> None:
         bp_slugs = {b["slug"] for b in self.core.list_blueprints()}
@@ -844,7 +844,7 @@ class UltronCoreTestCase(unittest.TestCase):
             ["lead", "ux-architect", "visual-crafter", "ux-critic"],
         )
         for role in bp_info["roles"]:
-            self.assertEqual(role["default_model"], "medium")
+            self.assertIn(role["recommended_tier"], ("small", "medium", "large"))
 
         team = self.core.create_team(
             slug="ui-pod",
@@ -876,7 +876,7 @@ class UltronCoreTestCase(unittest.TestCase):
             self.assertNotIn("{{", prompt, msg=f"Unrendered placeholder in ui-studio/{r_slug}")
             self.assertIn(f"ui-pod/{r_slug}", prompt)
             self.assertEqual(agy_specs[r_slug]["antigravity_model"], "")
-            self.assertEqual(cc_specs[r_slug]["claude_model"], "sonnet")
+            self.assertEqual(cc_specs[r_slug]["claude_model"], "")
 
     def test_projects_catalog_hierarchy_relationships_and_cli(self) -> None:
         self.assertFalse((self.root / "ultron" / "core" / "projects").exists())
@@ -1642,29 +1642,41 @@ class UltronCoreTestCase(unittest.TestCase):
         self.assertNotEqual(res_bad_fmt.returncode, 0)
         self.assertIn("invalid choice", res_bad_fmt.stderr)
 
-    def test_legacy_model_names_load_as_neutral_tiers(self) -> None:
-        self.core.create_team(slug="api", name="API", mission="m", default_model="pro")
-        self.core.add_role(team_slug="api", role="coder", title="Coder", responsibilities="r", model="flash_lite")
+    def test_legacy_model_names_and_symbolic_tiers_are_rejected_at_runtime(self) -> None:
+        for legacy in ("small", "medium", "large", "flash_lite", "flash", "pro"):
+            with self.assertRaisesRegex(ValueError, "set-model-pref"):
+                self.core.create_team(slug="api", name="API", mission="m", default_model=legacy)
+
+        self.core.create_team(slug="api", name="API", mission="m", default_model="gemini-4-argon-medium")
+        self.core.add_role(
+            team_slug="api",
+            role="coder",
+            title="Coder",
+            responsibilities="r",
+            model="gemini-4-hydrogen-medium",
+        )
         agents = {a["agent_id"]: a for a in self.core.list_agents(team_slug="api")}
-        self.assertEqual(agents["api/lead"]["model"], "large")
-        self.assertEqual(agents["api/coder"]["model"], "small")
+        self.assertEqual(agents["api/lead"]["model"], "gemini-4-argon-medium")
+        self.assertEqual(agents["api/coder"]["model"], "gemini-4-hydrogen-medium")
 
         role_json = self.root / "ultron/hive/api/roles/coder/role.json"
         raw = json.loads(role_json.read_text(encoding="utf-8"))
         raw["model"] = "flash"
         role_json.write_text(json.dumps(raw), encoding="utf-8")
-        agents = {a["agent_id"]: a for a in self.core.list_agents(team_slug="api")}
-        self.assertEqual(agents["api/coder"]["model"], "medium")
+        with self.assertRaisesRegex(ValueError, "set-model-pref"):
+            self.core.list_agents(team_slug="api")
 
     def test_unknown_model_tier_is_refused(self) -> None:
-        for bad in ("", "bad model!", "gemini;rm -rf /", "a" * 129, "ollama/../evil", "ollama/model/"):
+        for bad in ("", "bad model!", "gemini;rm -rf /", "a" * 129, "ollama/../evil", "ollama/model/", "pro", "medium"):
             with self.assertRaises(ValueError):
                 self.core.create_team(slug="api", name="API", mission="m", default_model=bad)
         res = self.run_cli("create-team", "--slug", "api", "--name", "API", "--mission", "m", "--model", "bad model!")
         self.assertNotEqual(res.returncode, 0)
         res = self.run_cli("create-team", "--slug", "api", "--name", "API", "--mission", "m", "--model", "pro")
+        self.assertNotEqual(res.returncode, 0)
+        res = self.run_cli("create-team", "--slug", "api", "--name", "API", "--mission", "m", "--model", "gemini-4-argon-medium")
         self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertEqual(self.core.get_team("api")["default_model"], "large")
+        self.assertEqual(self.core.get_team("api")["default_model"], "gemini-4-argon-medium")
 
     def test_cli_skill_flag_and_help_footer(self) -> None:
         # F2-AC1: in-process main(["--skill"]) exits 0 without subcommand or valid repo root
@@ -1909,8 +1921,8 @@ class ClaudeCodeLifecycleTestCase(unittest.TestCase):
         self.addCleanup(patcher.stop)
         for marker in ("CLAUDE_CODE_SESSION_ID", "ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID"):
             os.environ.pop(marker, None)
-        self.core.create_team(slug="api", name="API", mission="m", default_model="large")
-        self.core.add_role(team_slug="api", role="coder", title="Coder", responsibilities="r", model="small")
+        self.core.create_team(slug="api", name="API", mission="m", default_model="opus")
+        self.core.add_role(team_slug="api", role="coder", title="Coder", responsibilities="r", model="haiku")
 
     def calls(self) -> list[dict]:
         if not self.call_log.exists():
@@ -2056,8 +2068,8 @@ class ClaudeCodeLifecycleTestCase(unittest.TestCase):
         self.assertEqual(self.core.get_team("api")["status"], "active")
         agy_calls = [json.loads(l)["args"] for l in self.agentapi_log.read_text(encoding="utf-8").splitlines()]
         self.assertEqual(len(agy_calls), 2)
-        self.assertEqual(agy_calls[0][:3], ["new-conversation", "--title=ultron--api--lead", "--model=gemini-4-argon-medium"])
-        self.assertEqual(agy_calls[1][:3], ["new-conversation", "--title=ultron--api--coder", "--model=gemini-4-hydrogen-medium"])
+        self.assertEqual(agy_calls[0][:3], ["new-conversation", "--title=ultron--api--lead", "--model=opus"])
+        self.assertEqual(agy_calls[1][:3], ["new-conversation", "--title=ultron--api--coder", "--model=haiku"])
 
     def test_antigravity_stop_disables_team_directly(self) -> None:
         self.core.activate_team("api", {"lead": "uuid-lead", "coder": "uuid-coder"}, harness="antigravity")
@@ -2293,10 +2305,10 @@ class ClaudeCodeLifecycleTestCase(unittest.TestCase):
 
     def test_ephemeral_team_spawn_failure_rollback_and_stop_auto_archive(self) -> None:
         self.core.create_team(
-            slug="ephem", name="Ephem", mission="m", default_model="large", lifespan="ephemeral"
+            slug="ephem", name="Ephem", mission="m", default_model="opus", lifespan="ephemeral"
         )
         self.core.add_role(
-            team_slug="ephem", role="coder", title="Coder", responsibilities="r", model="small"
+            team_slug="ephem", role="coder", title="Coder", responsibilities="r", model="haiku"
         )
         # Failure mid-launch keeps newly created ephemeral team unarchived
         with mock.patch.dict(os.environ, {"FAKE_CLAUDE_FAIL_NAME": "ultron--ephem--coder"}):
@@ -2368,19 +2380,27 @@ class HarnessAdapterContractTestCase(unittest.TestCase):
                 with self.subTest(harness=harness, tool=name):
                     self.assertNotIn(name, text)
 
-    def test_every_adapter_maps_every_model_tier(self) -> None:
-        from ultron.core.core import HARNESS_ADAPTERS, MODEL_TIERS
-
-        for adapter in HARNESS_ADAPTERS.values():
-            for tier in MODEL_TIERS:
-                with self.subTest(harness=adapter.name, tier=tier):
-                    self.assertTrue(adapter.model_for_tier.get(tier))
-
-    def test_default_medium_tier_mappings(self) -> None:
+    def test_every_adapter_omits_legacy_model_for_tier(self) -> None:
         from ultron.core.core import HARNESS_ADAPTERS
 
-        self.assertEqual(HARNESS_ADAPTERS["antigravity"].model_for_tier["medium"], "inherit")
-        self.assertEqual(HARNESS_ADAPTERS["claude-code"].model_for_tier["medium"], "sonnet")
+        for adapter in HARNESS_ADAPTERS.values():
+            with self.subTest(harness=adapter.name):
+                self.assertFalse(hasattr(adapter, "model_for_tier"))
+
+    def test_inherit_omits_model_across_all_adapters(self) -> None:
+        from ultron.core.core import (
+            resolve_antigravity_model,
+            resolve_codex_model,
+            resolve_dsh_model,
+            resolve_opencode_model,
+            resolve_pi_model,
+        )
+
+        self.assertIsNone(resolve_antigravity_model("inherit"))
+        self.assertIsNone(resolve_opencode_model("inherit"))
+        self.assertIsNone(resolve_pi_model("inherit"))
+        self.assertIsNone(resolve_dsh_model("inherit"))
+        self.assertIsNone(resolve_codex_model("inherit"))
 
     def test_every_adapter_reports_the_same_role_identity_fields(self) -> None:
         by_harness = {h: self.render(h) for h in self.FOREIGN_TOOL_NAMES}
@@ -2634,13 +2654,11 @@ class AntigravitySwarmTestCase(unittest.TestCase):
         self.assertNotEqual(long_a, long_b)
 
     def test_normalize_and_resolve_antigravity_models(self) -> None:
-        # Canonical tiers + legacy aliases
-        self.assertEqual(resolve_antigravity_model(normalize_model("small")), "gemini-4-hydrogen-medium")
-        self.assertEqual(resolve_antigravity_model(normalize_model("flash_lite")), "gemini-4-hydrogen-medium")
-        self.assertIsNone(resolve_antigravity_model(normalize_model("medium")))
+        # 'inherit' resolves to None; symbolic tiers & legacy aliases are rejected
         self.assertIsNone(resolve_antigravity_model(normalize_model("inherit")))
-        self.assertEqual(resolve_antigravity_model(normalize_model("large")), "gemini-4-argon-medium")
-        self.assertEqual(resolve_antigravity_model(normalize_model("pro")), "gemini-4-argon-medium")
+        for symbolic in ("small", "medium", "large", "flash_lite", "flash", "pro"):
+            with self.assertRaisesRegex(ValueError, "set-model-pref"):
+                normalize_model(symbolic)
 
         # Explicit model IDs pass through verbatim (normalized lowercase)
         for explicit in ("gemini-4-argon-high", "gemini-4-neon-xhigh", "claude-opus-5-5-high", "gpt-oss-120b-medium"):
@@ -2666,23 +2684,10 @@ class AntigravitySwarmTestCase(unittest.TestCase):
             {"providerID": "vllm", "modelID": "devstral@v2"},
         )
 
-        # Unmapped generic tiers fail loud unless ULTRON_OPENCODE_MODEL_<TIER> is set
-        with mock.patch.dict(os.environ, {}, clear=False):
-            for k in ("ULTRON_OPENCODE_MODEL_SMALL", "ULTRON_OPENCODE_MODEL_MEDIUM", "ULTRON_OPENCODE_MODEL_LARGE"):
-                os.environ.pop(k, None)
-            with self.assertRaisesRegex(ValueError, "ULTRON_OPENCODE_MODEL_MEDIUM"):
-                resolve_opencode_model("medium")
-
-        # Tier resolves cleanly when env var is explicitly configured
-        with mock.patch.dict(os.environ, {
-            "ULTRON_OPENCODE_MODEL_LARGE": "vllm/deepseek-r1:32b",
-            "ULTRON_OPENCODE_MODEL_SMALL": "inherit",
-        }):
-            self.assertEqual(
-                resolve_opencode_model("large"),
-                {"providerID": "vllm", "modelID": "deepseek-r1:32b"},
-            )
-            self.assertIsNone(resolve_opencode_model("small"))
+        # Symbolic tiers fail loud at runtime
+        for tier in ("small", "medium", "large"):
+            with self.assertRaisesRegex(ValueError, "set-model-pref"):
+                resolve_opencode_model(tier)
 
         # Explicit model without provider/ prefix fails loud for OpenCode
         with self.assertRaisesRegex(ValueError, "provider/model"):
@@ -2702,7 +2707,7 @@ class AntigravitySwarmTestCase(unittest.TestCase):
             self.core.register_prime("prime-uuid", harness="antigravity")
             self.core.create_team(slug="solver", name="Solver", mission="Solve puzzles", default_model="gemini-4-neon-high")
             self.core.add_role("solver", "arch", "Architect", "Design search", model="gemini-4-argon-high")
-            self.core.add_role("solver", "qa", "QA", "Verify", model="medium", write_tools=False)
+            self.core.add_role("solver", "qa", "QA", "Verify", model="inherit", write_tools=False)
 
             spawned = self.core.spawn_team("solver", harness="antigravity")
             self.assertEqual(spawned["status"], "active")
@@ -2730,7 +2735,7 @@ class AntigravitySwarmTestCase(unittest.TestCase):
             self.assertIn("[READ-ONLY ROLE MODE]", specs["qa"]["role_context"])
 
     def test_set_model_cli_team_role_and_prime_only_guard(self) -> None:
-        self.core.create_team(slug="xcom", name="XCOM", mission="Tactics", default_model="medium")
+        self.core.create_team(slug="xcom", name="XCOM", mission="Tactics", default_model="inherit")
         self.core.add_role("xcom", "dev", "Developer", "Code")
         self.core.add_role("xcom", "qa", "QA", "Test")
 
@@ -2767,7 +2772,7 @@ class AntigravitySwarmTestCase(unittest.TestCase):
             os.environ[ROLE_ID_ENV] = "xcom/dev"
             out, err = io.StringIO(), io.StringIO()
             with redirect_stdout(out), redirect_stderr(err):
-                rc = ultron_main(["--root", str(self.root), "set-model", "xcom", "small"])
+                rc = ultron_main(["--root", str(self.root), "set-model", "xcom", "gemini-4-hydrogen-medium"])
             self.assertEqual(rc, 1)
             self.assertIn("is for ultron-prime only", err.getvalue())
         finally:
@@ -2853,7 +2858,7 @@ class AntigravitySwarmTestCase(unittest.TestCase):
     def test_per_role_harness_and_model_inheritance_and_cli_overrides(self) -> None:
         self.core.create_team(
             slug="mix-cfg", name="Mix Cfg", mission="Test inheritance",
-            default_model="medium", harness="claude-code",
+            default_model="sonnet", harness="claude-code",
         )
         r_dev = self.core.add_role(
             "mix-cfg", "dev", "Dev", "Code",
@@ -2867,7 +2872,7 @@ class AntigravitySwarmTestCase(unittest.TestCase):
         self.assertEqual(r_dev["model"], "llamacpp/qwen3.5-9b")
         self.assertEqual(r_qa["raw_harness"], "")
         self.assertEqual(r_qa["configured_harness"], "claude-code")
-        self.assertEqual(r_qa["model"], "medium")
+        self.assertEqual(r_qa["model"], "sonnet")
 
         # CLI set-harness --role overrides lead, and --clear resets it back to team harness
         out, err = io.StringIO(), io.StringIO()
@@ -2889,7 +2894,7 @@ class AntigravitySwarmTestCase(unittest.TestCase):
         with redirect_stdout(out), redirect_stderr(err):
             rc = ultron_main(["--root", str(self.root), "set-model", "mix-cfg", "--role", "dev", "--clear"])
         self.assertEqual(rc, 0, err.getvalue())
-        self.assertEqual(self.core.get_agent("mix-cfg/dev")["model"], "medium")
+        self.assertEqual(self.core.get_agent("mix-cfg/dev")["model"], "sonnet")
 
         # activate_team with role_harnesses binds per-role harnesses atomically
         self.core.activate_team(
@@ -3162,11 +3167,9 @@ class OpenCodeLifecycleTestCase(unittest.TestCase):
 
     def test_opencode_fail_loud_unreachable_server_unmapped_tier_and_branch_mode(self) -> None:
         self.core.register_prime("prime-uuid", harness="antigravity")
-        self.core.create_team(slug="unmapped", name="Unmapped", mission="m", default_model="medium", harness="opencode")
-        with mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("ULTRON_OPENCODE_MODEL_MEDIUM", None)
-            with self.assertRaisesRegex(ValueError, "ULTRON_OPENCODE_MODEL_MEDIUM"):
-                self.core.spawn_team("unmapped")
+        self.core.create_team(slug="unmapped", name="Unmapped", mission="m", default_model="qwen3-without-provider", harness="opencode")
+        with self.assertRaisesRegex(ValueError, "provider/model"):
+            self.core.spawn_team("unmapped")
         self.assertEqual(self.state["sessions"], {})
 
         self.core.create_team(
@@ -3209,7 +3212,7 @@ class OpenCodeLifecycleTestCase(unittest.TestCase):
                 slug="xcom-mix",
                 blueprint="coding-light",
                 mission="Mixed 3-harness solver pod",
-                default_model="medium",
+                default_model="sonnet",
                 harness="claude-code",
             )
             self.core.set_team_harness("xcom-mix", "antigravity", role="lead")
@@ -3324,28 +3327,24 @@ class QueuedTurnHarnessesTestCase(unittest.TestCase):
         self.fail(f"Timed out waiting for {expected} entries in {log_path}; got {len(actual)}: {actual}")
 
     def test_model_resolvers_for_pi_dsh_and_codex(self) -> None:
-        # Pi: inherit -> None; tier without env fails loud; tier with env resolves; explicit passes through
+        # Pi: inherit -> None; symbolic tiers rejected; explicit passes through
         self.assertIsNone(resolve_pi_model("inherit"))
-        with mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("ULTRON_PI_MODEL_SMALL", None)
-            with self.assertRaisesRegex(ValueError, "ULTRON_PI_MODEL_SMALL"):
-                resolve_pi_model("small")
-        with mock.patch.dict(os.environ, {"ULTRON_PI_MODEL_SMALL": "anthropic/claude-haiku-4-5:low"}):
-            self.assertEqual(resolve_pi_model("small"), "anthropic/claude-haiku-4-5:low")
+        with self.assertRaisesRegex(ValueError, "set-model-pref"):
+            resolve_pi_model("small")
         self.assertEqual(resolve_pi_model("anthropic/claude-sonnet-4-5:high"), "anthropic/claude-sonnet-4-5:high")
 
-        # DSH: inherit -> None; tier defaults; provider/model split
+        # DSH: inherit -> None; symbolic tiers rejected; provider/model split
         self.assertIsNone(resolve_dsh_model("inherit"))
-        self.assertEqual(resolve_dsh_model("small"), (None, "deepseek-flash"))
-        self.assertIsNone(resolve_dsh_model("medium"))
-        self.assertEqual(resolve_dsh_model("large"), (None, "deepseek-reasoner"))
+        with self.assertRaisesRegex(ValueError, "set-model-pref"):
+            resolve_dsh_model("large")
+        self.assertEqual(resolve_dsh_model("deepseek-reasoner"), (None, "deepseek-reasoner"))
         self.assertEqual(resolve_dsh_model("openai/gpt-5"), ("openai", "gpt-5"))
 
-        # Codex: inherit -> None; tier defaults; model:effort split
+        # Codex: inherit -> None; symbolic tiers rejected; model:effort split
         self.assertIsNone(resolve_codex_model("inherit"))
-        self.assertEqual(resolve_codex_model("small"), ("gpt-6-luna", None))
-        self.assertIsNone(resolve_codex_model("medium"))
-        self.assertEqual(resolve_codex_model("large"), ("gpt-5.6-terra", None))
+        with self.assertRaisesRegex(ValueError, "set-model-pref"):
+            resolve_codex_model("medium")
+        self.assertEqual(resolve_codex_model("gpt-5.6-terra"), ("gpt-5.6-terra", None))
         self.assertEqual(resolve_codex_model("gpt-5.6-terra:high"), ("gpt-5.6-terra", "high"))
 
     def test_pi_full_lifecycle_and_serialized_doorbells(self) -> None:
@@ -3410,7 +3409,7 @@ class QueuedTurnHarnessesTestCase(unittest.TestCase):
                 slug="dsh-pod",
                 name="DSH Pod",
                 mission="DSH test",
-                default_model="large",
+                default_model="deepseek-reasoner",
                 harness="dsh",
                 target_repo=str(self.target_repo),
             )
@@ -4639,6 +4638,285 @@ class StashTier1ContextHygieneTests(unittest.TestCase):
         self.assertEqual(UltronCore._build_active_context_digest("alpha/dev", all_threads, max_bytes=0), "")
         with self.assertRaises(ValueError):
             UltronCore._build_active_context_digest("alpha/dev", all_threads, max_bytes=-1)
+
+
+class ModelPreferencesTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        shutil.copytree(REPO_ROOT / "ultron" / "core" / "templates", self.root / "ultron" / "core" / "templates")
+        shutil.copytree(REPO_ROOT / "ultron" / "core" / "blueprints", self.root / "ultron" / "core" / "blueprints")
+        self.core = UltronCore(repo_root=self.root)
+
+    def run_cli(self, *args: str, env_override: Optional[Dict[str, str]] = None) -> subprocess.CompletedProcess[str]:
+        env = dict(os.environ)
+        env.pop(ROLE_ID_ENV, None)
+        if env_override:
+            env.update(env_override)
+        return subprocess.run(
+            [sys.executable, str(REPO_ROOT / "ultron" / "core" / "core.py"), "--root", str(self.root), *args],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+
+    def test_legacy_tier_tables_and_aliases_removed(self) -> None:
+        import ultron.core.core as core_mod
+
+        for sym in (
+            "LEGACY_MODEL_ALIASES",
+            "MODEL_TIERS",
+            "VALID_MODELS",
+            "DEFAULT_MODEL_TIER",
+            "CLAUDE_MODEL_FOR_TIER",
+            "OPENCODE_MODEL_TIER_ENVS",
+            "PI_MODEL_TIER_ENVS",
+            "DSH_MODEL_FOR_TIER",
+            "DSH_MODEL_TIER_ENVS",
+            "CODEX_MODEL_FOR_TIER",
+            "CODEX_MODEL_TIER_ENVS",
+            "ANTIGRAVITY_MODEL_FOR_TIER",
+        ):
+            self.assertFalse(hasattr(core_mod, sym), msg=f"Legacy symbol {sym} still present")
+
+    def test_lazy_store_invariant_and_virgin_repo_clean(self) -> None:
+        self.assertFalse((REPO_ROOT / "ultron" / "core" / "model_preferences.json").exists())
+        self.assertFalse(self.core.model_preferences_file.exists())
+
+        prefs = self.core.get_model_preferences()
+        self.assertFalse(prefs["exists"])
+        self.assertEqual(prefs["harnesses"], {})
+        self.assertEqual(prefs["providers"], {})
+        self.assertFalse(self.core.model_preferences_file.exists())
+
+        res_cli = self.run_cli("model-prefs", "--json")
+        self.assertEqual(res_cli.returncode, 0, res_cli.stderr)
+        self.assertFalse(json.loads(res_cli.stdout)["exists"])
+        self.assertFalse(self.core.model_preferences_file.exists())
+
+        self.core.verify()
+        self.assertFalse(self.core.model_preferences_file.exists())
+
+    def test_harness_prefs_crud_reuse_and_prime_only_guards(self) -> None:
+        res_set = self.run_cli(
+            "set-model-pref",
+            "antigravity",
+            "--small",
+            "gemini-4-hydrogen-medium",
+            "--medium",
+            "gemini-4-hydrogen-medium",
+            "--large",
+            "gemini-4-argon-medium",
+            "--notes",
+            "Pro subscription",
+        )
+        self.assertEqual(res_set.returncode, 0, res_set.stderr)
+        self.assertTrue(self.core.model_preferences_file.is_file())
+
+        prefs = self.core.get_model_preferences(harness="antigravity")
+        self.assertTrue(prefs["exists"])
+        self.assertEqual(prefs["harnesses"]["antigravity"]["small"], "gemini-4-hydrogen-medium")
+        self.assertEqual(prefs["harnesses"]["antigravity"]["medium"], "gemini-4-hydrogen-medium")
+        self.assertEqual(prefs["harnesses"]["antigravity"]["large"], "gemini-4-argon-medium")
+
+        # Rejects symbolic tiers & legacy aliases
+        for bad in ("small", "medium", "large", "flash_lite", "flash", "pro"):
+            res_bad = self.run_cli("set-model-pref", "claude-code", "--small", bad, "--medium", "sonnet", "--large", "opus")
+            self.assertNotEqual(res_bad.returncode, 0)
+
+        # PRIME_ONLY_COMMANDS guard
+        for cmd_args in (
+            ("set-model-pref", "claude-code", "--small", "haiku", "--medium", "sonnet", "--large", "opus"),
+            ("remove-model-pref", "antigravity"),
+            ("add-provider", "--slug", "p1", "--name", "P1", "--small", "m1", "--medium", "m2", "--large", "m3"),
+            ("remove-provider", "p1"),
+        ):
+            denied = self.run_cli(*cmd_args, env_override={ROLE_ID_ENV: "alpha/dev"})
+            self.assertEqual(denied.returncode, 1)
+            self.assertIn("ultron-prime only", denied.stderr)
+
+        res_rm = self.run_cli("remove-model-pref", "antigravity")
+        self.assertEqual(res_rm.returncode, 0, res_rm.stderr)
+        with self.assertRaisesRegex(ValueError, "no saved model preference"):
+            self.core.remove_model_pref("antigravity")
+
+    def test_provider_crud_and_secret_refusal(self) -> None:
+        res_add = self.run_cli(
+            "add-provider",
+            "--slug",
+            "fedora-4070ti-16gb",
+            "--name",
+            "Fedora RTX 4070 Ti Super 16GB",
+            "--kind",
+            "local",
+            "--hardware",
+            "NVIDIA RTX 4070 Ti Super 16GB",
+            "--endpoint",
+            "http://127.0.0.1:11434/v1",
+            "--context-window",
+            "64K",
+            "--harnesses",
+            "opencode,pi,dsh",
+            "--models",
+            "ollama/qwen3-coder:14b,ollama/qwen3-coder:32b,ollama/deepseek-r1:14b",
+            "--small",
+            "ollama/qwen3-coder:14b",
+            "--medium",
+            "ollama/qwen3-coder:32b",
+            "--large",
+            "ollama/deepseek-r1:14b",
+        )
+        self.assertEqual(res_add.returncode, 0, res_add.stderr)
+
+        # Embedded credentials in endpoint refused
+        with self.assertRaisesRegex(ValueError, "embedded credentials"):
+            self.core.add_provider(
+                slug="bad-ep",
+                name="Bad Endpoint",
+                endpoint="http://user:secret@127.0.0.1:11434/v1",
+                small="ollama/m1",
+                medium="ollama/m2",
+                large="ollama/m3",
+            )
+
+        # Secret-like fields in JSON refused by verify()
+        raw = json.loads(self.core.model_preferences_file.read_text(encoding="utf-8"))
+        raw["providers"]["fedora-4070ti-16gb"]["api_key"] = "sk-live-secret"
+        self.core.model_preferences_file.write_text(json.dumps(raw), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Secret-like field"):
+            self.core.verify()
+
+        # Restore clean provider and test remove-provider
+        del raw["providers"]["fedora-4070ti-16gb"]["api_key"]
+        self.core.model_preferences_file.write_text(json.dumps(raw), encoding="utf-8")
+        self.core.verify()
+        res_rm = self.run_cli("remove-provider", "fedora-4070ti-16gb")
+        self.assertEqual(res_rm.returncode, 0, res_rm.stderr)
+        with self.assertRaisesRegex(ValueError, "does not exist"):
+            self.core.remove_provider("fedora-4070ti-16gb")
+
+    def test_create_team_option_a_precedence_and_stderr_notice(self) -> None:
+        self.core.set_model_pref(
+            "claude-code",
+            small="haiku",
+            medium="sonnet",
+            large="opus",
+        )
+        self.core.add_provider(
+            slug="gpu-box",
+            name="GPU Box",
+            harnesses=["opencode", "pi"],
+            small="ollama/qwen3:8b",
+            medium="ollama/qwen3-coder:32b",
+            large="ollama/deepseek-r1:32b",
+        )
+
+        # 3. Mapped harness (no --model, no --provider) resolves recommended_tier from harnesses[harness]
+        t_cc = self.core.create_team(
+            slug="cc-pod",
+            blueprint="coding-light",
+            mission="CC pod",
+            harness="claude-code",
+        )
+        cc_roles = {r["role"]: r["model"] for r in t_cc["roles"]}
+        self.assertEqual(cc_roles, {"lead": "sonnet", "spec": "opus", "dev": "sonnet", "qa": "sonnet"})
+
+        # 2. --provider resolves recommended_tier from provider["tiers"]
+        t_gpu = self.core.create_team(
+            slug="gpu-pod",
+            blueprint="coding-light",
+            mission="GPU pod",
+            harness="opencode",
+            provider="gpu-box",
+        )
+        gpu_roles = {r["role"]: r["model"] for r in t_gpu["roles"]}
+        self.assertEqual(
+            gpu_roles,
+            {
+                "lead": "ollama/qwen3-coder:32b",
+                "spec": "ollama/deepseek-r1:32b",
+                "dev": "ollama/qwen3-coder:32b",
+                "qa": "ollama/qwen3-coder:32b",
+            },
+        )
+
+        # Incompatible harness for provider fails loud
+        with self.assertRaisesRegex(ValueError, "does not support harness"):
+            self.core.create_team(
+                slug="bad-prov",
+                blueprint="coding-light",
+                mission="Incompatible",
+                harness="claude-code",
+                provider="gpu-box",
+            )
+
+        # 1. Explicit --model (including explicit --model inherit) overrides both --provider and harness prefs
+        t_ovr = self.core.create_team(
+            slug="ovr-pod",
+            blueprint="coding-light",
+            mission="Override pod",
+            harness="claude-code",
+            default_model="inherit",
+            provider="gpu-box",
+        )
+        self.assertEqual({r["role"]: r["model"] for r in t_ovr["roles"]}, {r: "inherit" for r in ("lead", "spec", "dev", "qa")})
+
+        # 4. Unmapped harness defaults to 'inherit' and emits stderr notice mentioning set-model-pref
+        res_unmapped = self.run_cli(
+            "create-team",
+            "--slug",
+            "unmapped-pod",
+            "--blueprint",
+            "coding-light",
+            "--mission",
+            "Unmapped pod",
+            "--harness",
+            "codex",
+        )
+        self.assertEqual(res_unmapped.returncode, 0, res_unmapped.stderr)
+        self.assertIn("set-model-pref", res_unmapped.stderr)
+        unmapped_team = self.core.get_team("unmapped-pod")
+        assert unmapped_team is not None
+        self.assertEqual(
+            {r["role"]: r["model"] for r in unmapped_team["roles"]},
+            {r: "inherit" for r in ("lead", "spec", "dev", "qa")},
+        )
+
+    def test_verify_rejects_corrupt_model_preferences_and_invalid_blueprint_tier(self) -> None:
+        self.core.model_preferences_file.write_text("{corrupt", encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Corrupt JSON"):
+            self.core.verify()
+
+        self.core.model_preferences_file.write_text(json.dumps({"schema_version": 99}), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Unsupported schema_version"):
+            self.core.verify()
+        self.core.model_preferences_file.unlink()
+
+        # Invalid recommended_tier in custom blueprint fails loud
+        bp_dir = self.root / "ultron" / "core" / "blueprints" / "bad-bp"
+        (bp_dir / "roles").mkdir(parents=True)
+        (bp_dir / "team_agents.md.tmpl").write_text("# Team\n", encoding="utf-8")
+        (bp_dir / "roles" / "lead.md.tmpl").write_text("# Lead\n", encoding="utf-8")
+        (bp_dir / "blueprint.json").write_text(
+            json.dumps(
+                {
+                    "slug": "bad-bp",
+                    "name": "Bad BP",
+                    "roles": [{"role": "lead", "title": "Lead", "recommended_tier": "huge"}],
+                }
+            ),
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(ValueError, "recommended_tier"):
+            self.core.get_blueprint("bad-bp")
+
+    def test_skill_flag_documents_model_prefs_commands(self) -> None:
+        res = self.run_cli("--skill")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        for token in ("model-prefs", "set-model-pref", "remove-model-pref", "add-provider", "remove-provider", "--provider"):
+            self.assertIn(token, res.stdout)
 
 
 if __name__ == "__main__":

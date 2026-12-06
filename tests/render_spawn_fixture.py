@@ -16,8 +16,8 @@ def build_fixture_hive(root: Path):
     core = UltronCore(repo_root=root)
     target = root / "target"
     target.mkdir()
-    core.create_team(slug="api", name="API {Team}", mission="Serve {{things}}", default_model="pro")
-    core.add_role(team_slug="api", role="coder", title="Coder", responsibilities="Write code", model="flash_lite")
+    core.create_team(slug="api", name="API {Team}", mission="Serve {{things}}", default_model="ollama/qwen3-coder:32b")
+    core.add_role(team_slug="api", role="coder", title="Coder", responsibilities="Write code", model="ollama/qwen3-coder:14b")
     core.add_role(team_slug="api", role="reviewer", title="Reviewer", responsibilities="Review", write_tools=False)
     core.create_team(slug="auth", parent_team="api", name="Auth", mission="Tokens", target_repo=str(target))
     core.add_role(team_slug="auth", role="dev", title="Dev", responsibilities="Implement")

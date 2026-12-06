@@ -2,7 +2,7 @@
   {
     "agent_id": "api/lead",
     "initial_prompt": "Boot sequence for `api/lead` (API {Team} Team Leader): run the Mandatory Startup Hydration commands from your role context (`<ROOT>/ultron/hive/api/roles/lead/role_context.generated.md`).\nInitial directive: Ship {it}\n",
-    "model": "large",
+    "model": "ollama/qwen3-coder:32b",
     "permission": [
       {
         "action": "allow",
@@ -83,7 +83,7 @@
   {
     "agent_id": "api/coder",
     "initial_prompt": "Boot sequence for `api/coder` (Coder): run the Mandatory Startup Hydration commands from your role context (`<ROOT>/ultron/hive/api/roles/coder/role_context.generated.md`).\nInitial directive: Ship {it}\n",
-    "model": "small",
+    "model": "ollama/qwen3-coder:14b",
     "permission": [
       {
         "action": "allow",
@@ -164,7 +164,7 @@
   {
     "agent_id": "api/reviewer",
     "initial_prompt": "Boot sequence for `api/reviewer` (Reviewer): run the Mandatory Startup Hydration commands from your role context (`<ROOT>/ultron/hive/api/roles/reviewer/role_context.generated.md`).\nInitial directive: Ship {it}\n",
-    "model": "large",
+    "model": "ollama/qwen3-coder:32b",
     "permission": [
       {
         "action": "allow",
@@ -263,7 +263,7 @@
   {
     "agent_id": "auth/lead",
     "initial_prompt": "Boot sequence for `auth/lead` (Auth Team Leader): run the Mandatory Startup Hydration commands from your role context (`<ROOT>/ultron/hive/api/teams/auth/roles/lead/role_context.generated.md`).\nInitial directive: Ship {it}\n",
-    "model": "medium",
+    "model": "inherit",
     "permission": [
       {
         "action": "allow",
@@ -344,7 +344,7 @@
   {
     "agent_id": "auth/dev",
     "initial_prompt": "Boot sequence for `auth/dev` (Dev): run the Mandatory Startup Hydration commands from your role context (`<ROOT>/ultron/hive/api/teams/auth/roles/dev/role_context.generated.md`).\nInitial directive: Ship {it}\n",
-    "model": "medium",
+    "model": "inherit",
     "permission": [
       {
         "action": "allow",

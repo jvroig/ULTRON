@@ -306,12 +306,17 @@ class UltronWebServerTestCase(unittest.TestCase):
         self.assertEqual(self.request("GET", "/api/threads/..%5Ccore")[0], 404)
         self.assertEqual(self.request("GET", "/api/decisions/bad%00id")[0], 404)
 
-        # 3. compute_state_etag reflects blueprints_dir changes
+        # 3. compute_state_etag reflects blueprints_dir and model_preferences_file changes without lazy creation
         etag_before = compute_state_etag(self.core)
         bp_dir = self.root / "ultron/core/blueprints/custom-bp"
         bp_dir.mkdir(parents=True, exist_ok=True)
         (bp_dir / "blueprint.json").write_text('{"slug":"custom-bp"}\n', encoding="utf-8")
-        self.assertNotEqual(compute_state_etag(self.core), etag_before)
+        etag_after_bp = compute_state_etag(self.core)
+        self.assertNotEqual(etag_after_bp, etag_before)
+        self.assertFalse(self.core.model_preferences_file.exists())
+        self.core.set_model_pref("antigravity", small="gemini-4-hydrogen-medium", medium="inherit", large="gemini-4-argon-medium")
+        etag_after_mp = compute_state_etag(self.core)
+        self.assertNotEqual(etag_after_mp, etag_after_bp)
 
         # 4. Concurrent ETag change during build_snapshot retries & never poisons cache
         etags = iter(['"etag-a"', '"etag-b"', '"etag-c"', '"etag-c"'])
