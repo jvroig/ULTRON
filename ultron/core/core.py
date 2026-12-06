@@ -740,9 +740,6 @@ class AntigravityAdapter(HarnessAdapter):
     @staticmethod
     def live_daemon_env() -> Dict[str, str]:
         if os.environ.get("ANTIGRAVITY_LS_ADDRESS") and os.environ.get("ANTIGRAVITY_CSRF_TOKEN"):
-            if self.model_preferences_file.is_file():
-                self._read_model_preferences_unlocked()
-
             return {}
         daemon_dir = Path(
             os.environ.get(ANTIGRAVITY_DAEMON_DIR_ENV, "").strip()
@@ -755,9 +752,6 @@ class AntigravityAdapter(HarnessAdapter):
                 os.kill(int(meta["pid"]), 0)
             except (OSError, ValueError, KeyError, TypeError):
                 continue
-            if self.model_preferences_file.is_file():
-                self._read_model_preferences_unlocked()
-
             return {
                 "ANTIGRAVITY_LS_ADDRESS": f"localhost:{meta['httpPort']}",
                 "ANTIGRAVITY_CSRF_TOKEN": str(meta["csrfToken"]),
@@ -2077,9 +2071,6 @@ class QueuedTurnAdapter(HarnessAdapter):
             except (OSError, ValueError):
                 working = False
         if not meta_path.is_file():
-            if self.model_preferences_file.is_file():
-                self._read_model_preferences_unlocked()
-
             return {
                 "worker_dir": worker_dir,
                 "meta_missing": True,
@@ -2094,9 +2085,6 @@ class QueuedTurnAdapter(HarnessAdapter):
             if not isinstance(meta, dict):
                 raise ValueError("meta.json root is not a JSON object")
         except (OSError, ValueError) as exc:
-            if self.model_preferences_file.is_file():
-                self._read_model_preferences_unlocked()
-
             return {
                 "worker_dir": worker_dir,
                 "meta_missing": False,
@@ -2671,9 +2659,6 @@ class UltronCore:
 
     def _read_sessions_unlocked(self) -> Dict[str, Dict[str, Any]]:
         if not self.sessions_file.is_file():
-            if self.model_preferences_file.is_file():
-                self._read_model_preferences_unlocked()
-
             return {"agents": {}}
         try:
             raw = json.loads(self.sessions_file.read_text(encoding="utf-8"))
@@ -3392,9 +3377,6 @@ class UltronCore:
                     raw["updated_at"] = now_iso()
                     atomic_write_json(p_file, raw)
                     pruned_from.append(surv_slug)
-
-            if self.model_preferences_file.is_file():
-                self._read_model_preferences_unlocked()
 
             return {"pruned_relationships_in": pruned_from, "removed_projects": target_slugs}
 
@@ -5229,9 +5211,6 @@ class UltronCore:
 
     def _rollback_worktree(self, provisioned: Optional[Mapping[str, Any]]) -> Dict[str, str]:
         if not provisioned:
-            if self.model_preferences_file.is_file():
-                self._read_model_preferences_unlocked()
-
             return {}
         errors: Dict[str, str] = {}
         clean_team = str(provisioned["team_slug"])
@@ -5791,9 +5770,6 @@ class UltronCore:
                 "status": "disabled",
             }
             self._write_sessions_unlocked(sessions)
-            if self.model_preferences_file.is_file():
-                self._read_model_preferences_unlocked()
-
             return {
                 "agent_id": aid,
                 "previous_conversation_id": old_uuid,
@@ -5847,9 +5823,6 @@ class UltronCore:
                     for r_json in (s_dir / "roles").glob("*/role.json"):
                         r_json.unlink(missing_ok=True)
                     (s_dir / "team.json").unlink(missing_ok=True)
-
-            if self.model_preferences_file.is_file():
-                self._read_model_preferences_unlocked()
 
             return {
                 "deleted_files": delete_files,
