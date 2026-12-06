@@ -3,40 +3,40 @@
   "name": "Thought Leadership & Editorial Team",
   "roles": [
     {
-      "default_model": "medium",
       "mcp_tools": true,
       "responsibilities": "Define the core thesis, contrarian/original angle, target audience, and medium with Drafter; oversee the dual Voice-Style and Anti-Slop QA gates; perform final editorial sign-off; and serve as sole external communication bridge.",
       "role": "lead",
       "template": "roles/lead.md.tmpl",
       "title": "Team Leader & Managing Editor",
-      "write_tools": true
+      "write_tools": true,
+      "recommended_tier": "medium"
     },
     {
-      "default_model": "medium",
       "mcp_tools": true,
       "responsibilities": "Co-develop the narrative thesis and outline with Team Lead, author compelling long-form articles, blogs, or social posts grounded in concrete examples, and execute rewrites from Voice-Style QA and Anti-Slop QA punchlists.",
       "role": "drafter",
       "template": "roles/drafter.md.tmpl",
       "title": "Lead Author & Narrative Drafter",
-      "write_tools": true
+      "write_tools": true,
+      "recommended_tier": "medium"
     },
     {
-      "default_model": "medium",
       "mcp_tools": true,
       "responsibilities": "Audit drafts for authentic human voice, opening hook velocity, sentence cadence, structural pacing, concrete evidence, and platform fit; bounce weak or flat passages directly to Drafter.",
       "role": "voice-style-qa",
       "template": "roles/voice-style-qa.md.tmpl",
       "title": "Voice, Style & Narrative Flow Auditor",
-      "write_tools": false
+      "write_tools": false,
+      "recommended_tier": "medium"
     },
     {
-      "default_model": "medium",
       "mcp_tools": true,
-      "responsibilities": "Ruthlessly detect and reject LLM writing clichés ('delve', 'tapestry', 'testament', 'not just X, it's Y'), throat-clearing intros, moralizing outros, and generic filler; bounce offending lines directly to Drafter until 100% slop-free.",
+      "responsibilities": "Ruthlessly detect and reject LLM writing clich\u00e9s ('delve', 'tapestry', 'testament', 'not just X, it's Y'), throat-clearing intros, moralizing outros, and generic filler; bounce offending lines directly to Drafter until 100% slop-free.",
       "role": "anti-slop-qa",
       "template": "roles/anti-slop-qa.md.tmpl",
       "title": "Anti-Writing-Slop & Authenticity Auditor",
-      "write_tools": false
+      "write_tools": false,
+      "recommended_tier": "large"
     }
   ],
   "slug": "thought-leadership",

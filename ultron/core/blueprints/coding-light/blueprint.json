@@ -3,40 +3,40 @@
   "name": "Coding Team Light",
   "roles": [
     {
-      "default_model": "medium",
       "mcp_tools": true,
       "responsibilities": "Align with Spec Architect on scope and HLD, oversee the Spec -> Dev -> QA -> Spec Review workflow, unblock internal impediments, and serve as sole external communication bridge.",
       "role": "lead",
       "template": "roles/lead.md.tmpl",
       "title": "Team Leader",
-      "write_tools": true
+      "write_tools": true,
+      "recommended_tier": "medium"
     },
     {
-      "default_model": "medium",
       "mcp_tools": true,
       "responsibilities": "Co-author the High-Level Design (HLD) and Technical Specification with Team Lead, hand off directly to Developer, and perform the final Spec & Architectural Compliance Audit after QA passes.",
       "role": "spec",
       "template": "roles/spec.md.tmpl",
       "title": "Spec & HLD Architect",
-      "write_tools": true
+      "write_tools": true,
+      "recommended_tier": "large"
     },
     {
-      "default_model": "medium",
       "mcp_tools": true,
       "responsibilities": "Implement production-grade code and unit tests strictly conforming to the approved HLD & Technical Spec, hand off directly to QA, and resolve QA/Spec bounce-back punchlists.",
       "role": "dev",
       "template": "roles/dev.md.tmpl",
       "title": "Software Developer",
-      "write_tools": true
+      "write_tools": true,
+      "recommended_tier": "medium"
     },
     {
-      "default_model": "medium",
       "mcp_tools": true,
       "responsibilities": "Execute rigorous spec-driven testing, author missing edge-case/integration tests, bounce defects directly back to Developer, and hand off verified builds to Spec Architect for final review.",
       "role": "qa",
       "template": "roles/qa.md.tmpl",
       "title": "QA & Verification Engineer",
-      "write_tools": true
+      "write_tools": true,
+      "recommended_tier": "medium"
     }
   ],
   "slug": "coding-light",
