@@ -1092,12 +1092,12 @@
         <article class="card prime" style="padding: 13px 15px;">
           <div class="card-num">HARNESS 01 &middot; antigravity</div>
           <h3>Google Antigravity</h3>
-          <p>CLI spawning via <code>agentapi new-conversation</code>, native <code>send_message</code> + <code>agentapi</code> doorbell, and tiered or explicit model IDs.</p>
+          <p>CLI spawning via <code>agentapi new-conversation</code>, native <code>send_message</code> + <code>agentapi</code> doorbell, and explicit or <code>inherit</code> models.</p>
         </article>
         <article class="card lead" style="padding: 13px 15px;">
           <div class="card-num">HARNESS 02 &middot; claude-code</div>
           <h3>Claude Code</h3>
-          <p>Headless <code>claude --bg</code> sessions, native <code>SendMessage</code> + isolated <code>claude -p</code> cross-harness doorbell, mapped to <code>haiku/sonnet/opus</code>.</p>
+          <p>Headless <code>claude --bg</code> sessions, native <code>SendMessage</code> + isolated <code>claude -p</code> cross-harness doorbell, with explicit or <code>inherit</code> models.</p>
         </article>
         <article class="card cyan" style="padding: 13px 15px;">
           <div class="card-num">HARNESS 03 &middot; opencode</div>
@@ -1290,7 +1290,7 @@
   </section>
 
   <!-- SLIDE 12: PORTABILITY & QUICKSTART -->
-  <section class="slide" data-title="Runs Anywhere &amp; Quickstart" data-kicker="Get Started" data-notes="Wrap up with how easy ULTRON is to adopt: clone it on macOS or Linux, run verify and the 127-test suite with zero installs, load ULTRON_PRIME.md in any of the 6 supported harnesses, and launch Mission Control.">
+  <section class="slide" data-title="Runs Anywhere &amp; Quickstart" data-kicker="Get Started" data-notes="Wrap up with how easy ULTRON is to adopt: clone it on macOS or Linux, run verify and the 134-test suite with zero installs, load ULTRON_PRIME.md in any of the 6 supported harnesses, and launch Mission Control.">
     <header class="slide-head">
       <div>
         <div class="kicker emerald">11 &middot; Portability &amp; Quickstart</div>
@@ -1310,7 +1310,7 @@
           <div class="stat-cap">Turnkey team blueprints ready</div>
         </div>
         <div class="stat-tile">
-          <div class="stat-num">127</div>
+          <div class="stat-num">134</div>
           <div class="stat-cap">Unit, web &amp; Git union-merge tests</div>
         </div>
         <div class="stat-tile">
@@ -1318,7 +1318,7 @@
           <div class="stat-cap">CLI harnesses (macOS &amp; Linux)</div>
         </div>
       </div>
-      <div class="code-box" id="quickstart-code"># 1. Clone, verify &amp; run the 127-test suite on macOS or Linux
+      <div class="code-box" id="quickstart-code"># 1. Clone, verify &amp; run the 134-test suite on macOS or Linux
 git clone &lt;your-ultron-repo&gt; &amp;&amp; cd ULTRON
 python3 ultron/core/core.py verify &amp;&amp; python3 -W error -m unittest discover -s tests
 
