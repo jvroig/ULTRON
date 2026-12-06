@@ -54,53 +54,24 @@ VIEW_SUMMARY_PREVIEW_MAX_CHARS = 200
 SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$")
 PLACEHOLDER_RE = re.compile(r"\{\{([A-Z0-9_]+)\}\}")
 
-MODEL_TIERS = ("small", "medium", "large")
-LEGACY_MODEL_ALIASES = {"flash_lite": "small", "flash": "medium", "pro": "large"}
-VALID_MODELS = {"inherit", *MODEL_TIERS}
+BLUEPRINT_TIERS = ("small", "medium", "large")
+LEGACY_MODEL_ALIAS_NAMES = frozenset({"flash_lite", "flash", "pro"})
 MODEL_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._:/@-]{1,127}$")
-DEFAULT_MODEL_TIER = "medium"
-CLAUDE_MODEL_FOR_TIER = {"small": "haiku", "medium": "sonnet", "large": "opus"}
-OPENCODE_MODEL_TIER_ENVS = {
-    "small": "ULTRON_OPENCODE_MODEL_SMALL",
-    "medium": "ULTRON_OPENCODE_MODEL_MEDIUM",
-    "large": "ULTRON_OPENCODE_MODEL_LARGE",
-}
-PI_MODEL_TIER_ENVS = {
-    "small": "ULTRON_PI_MODEL_SMALL",
-    "medium": "ULTRON_PI_MODEL_MEDIUM",
-    "large": "ULTRON_PI_MODEL_LARGE",
-}
-DSH_MODEL_FOR_TIER = {
-    "small": "deepseek-flash",
-    "medium": "inherit",
-    "large": "deepseek-reasoner",
-}
-DSH_MODEL_TIER_ENVS = {
-    "small": "ULTRON_DSH_MODEL_SMALL",
-    "medium": "ULTRON_DSH_MODEL_MEDIUM",
-    "large": "ULTRON_DSH_MODEL_LARGE",
-}
-CODEX_MODEL_FOR_TIER = {
-    "small": "gpt-6-luna",
-    "medium": "inherit",
-    "large": "gpt-5.6-terra",
-}
-CODEX_MODEL_TIER_ENVS = {
-    "small": "ULTRON_CODEX_MODEL_SMALL",
-    "medium": "ULTRON_CODEX_MODEL_MEDIUM",
-    "large": "ULTRON_CODEX_MODEL_LARGE",
-}
+DEFAULT_MODEL = "inherit"
 CODEX_REASONING_EFFORTS = frozenset({"low", "medium", "high", "xhigh"})
-# Antigravity `agentapi new-conversation --model=<model_id>` supports the full model roster.
-# Map portable tiers to balanced defaults while also allowing explicit model IDs via --model / set-model:
-# - small  -> gemini-4-hydrogen-medium
-# - medium -> inherit (omits `--model` in agentapi new-conversation so workers use default model)
-# - large  -> gemini-4-argon-medium
-ANTIGRAVITY_MODEL_FOR_TIER = {
-    "small": "gemini-4-hydrogen-medium",
-    "medium": "inherit",
-    "large": "gemini-4-argon-medium",
-}
+MODEL_PREFS_ENV = "ULTRON_MODEL_PREFERENCES_FILE"
+MODEL_PREFS_SCHEMA_VERSION = 1
+VALID_PROVIDER_KINDS = frozenset({"local", "remote"})
+SECRET_FIELD_NAMES = frozenset({
+    "api_key",
+    "apikey",
+    "token",
+    "secret",
+    "password",
+    "auth",
+    "bearer",
+    "credentials",
+})
 VALID_WORKSPACES = {"inherit", "share", "branch"}
 ROLE_CONTEXT_FILENAME = "role_context.generated.md"
 ROLE_CONTEXT_IMPORT = f"@{ROLE_CONTEXT_FILENAME}"
@@ -152,10 +123,12 @@ ANTIGRAVITY_DAEMON_DIR_ENV = "ULTRON_ANTIGRAVITY_DAEMON_DIR"
 CLAUDE_DOORBELL_MODEL = "haiku"
 ROLE_ID_ENV = "ULTRON_AGENT_ID"
 PRIME_ONLY_COMMANDS = frozenset({
-    "activate-agent", "activate-team", "add-role", "create-project", "create-team", "disable-agent",
-    "disable-team", "link-project", "log-decision", "register-prime", "remove-project", "remove-team",
-    "review-decision", "set-campaign", "set-harness", "set-lifespan", "set-model", "set-project", "set-target-repo",
-    "spawn-team", "stop-team", "ui", "update-project",
+    "activate-agent", "activate-team", "add-provider", "add-role", "create-project", "create-team",
+    "disable-agent", "disable-team", "link-project", "log-decision", "register-prime",
+    "remove-model-pref", "remove-project", "remove-provider", "remove-team",
+    "review-decision", "set-campaign", "set-harness", "set-lifespan", "set-model",
+    "set-model-pref", "set-project", "set-target-repo", "spawn-team", "stop-team", "ui",
+    "update-project",
 })
 SUPPRESSING_MEMORY_FILES = ("CLAUDE.md", "CLAUDE.local.md")
 ROLE_CLAUDE_SETTINGS = {
@@ -214,18 +187,25 @@ def render_template(template_text: str, values: Mapping[str, Any]) -> str:
 
 def normalize_model(value: str, source: str = "") -> str:
     cleaned = str(value).strip().lower()
-    cleaned = LEGACY_MODEL_ALIASES.get(cleaned, cleaned)
-    if cleaned in VALID_MODELS or (
+    where = f" in {source}" if source else ""
+    if cleaned == "inherit":
+        return "inherit"
+    if cleaned in BLUEPRINT_TIERS or cleaned in LEGACY_MODEL_ALIAS_NAMES:
+        raise ValueError(
+            f"Invalid runtime model '{value}'{where}. Runtime roles require 'inherit' or an explicit "
+            f"model ID (symbolic tiers {list(BLUEPRINT_TIERS)} and legacy aliases "
+            f"{sorted(LEGACY_MODEL_ALIAS_NAMES)} are not allowed at runtime). "
+            f"Use 'set-model-pref' / 'model-prefs' to configure blueprint tier mappings."
+        )
+    if (
         MODEL_ID_RE.match(cleaned)
         and ".." not in cleaned
         and "//" not in cleaned
         and not cleaned.endswith("/")
     ):
         return cleaned
-    where = f" in {source}" if source else ""
     raise ValueError(
-        f"Invalid model '{value}'{where}. Must be one of {sorted(VALID_MODELS)} "
-        f"(legacy aliases: {sorted(LEGACY_MODEL_ALIASES)}) or an explicit model ID "
+        f"Invalid model '{value}'{where}. Must be 'inherit' or an explicit model ID "
         f"matching {MODEL_ID_RE.pattern}."
     )
 
@@ -234,31 +214,11 @@ def resolve_opencode_model(model: str) -> Optional[Dict[str, str]]:
     """Resolve a normalized ULTRON model string to an OpenCode {'providerID', 'modelID'} dict.
 
     - 'inherit' returns None (omit model so OpenCode uses the server's opencode.json default).
-    - Generic tiers ('small', 'medium', 'large') resolve via ULTRON_OPENCODE_MODEL_<TIER> env var;
-      if unset, fail loud so local/BYOK models are never silently guessed.
     - Explicit models must use 'provider/model' format (e.g. 'ollama/qwen3-coder:32b').
     """
     cleaned = normalize_model(model)
     if cleaned == "inherit":
         return None
-    if cleaned in MODEL_TIERS:
-        env_var = OPENCODE_MODEL_TIER_ENVS[cleaned]
-        override = os.environ.get(env_var, "").strip()
-        if not override:
-            raise ValueError(
-                f"OpenCode has no built-in default for tier '{cleaned}'. "
-                f"Set an explicit 'provider/model' (via --model or 'core.py set-model <team> <provider/model>'), "
-                f"use 'inherit' to follow opencode.json's default model, or export {env_var}=<provider/model>."
-            )
-        override_clean = normalize_model(override, source=env_var)
-        if override_clean == "inherit":
-            return None
-        if override_clean in MODEL_TIERS:
-            raise ValueError(
-                f"{env_var}='{override}' cannot point to another generic tier; use 'provider/model' or 'inherit'."
-            )
-        cleaned = override_clean
-
     if "/" not in cleaned:
         raise ValueError(
             f"OpenCode explicit model '{cleaned}' must be in 'provider/model' format "
@@ -273,44 +233,23 @@ def resolve_opencode_model(model: str) -> Optional[Dict[str, str]]:
 
 
 def resolve_antigravity_model(model: str) -> Optional[str]:
-    """Resolve a normalized model tier or explicit model ID for Antigravity `agentapi new-conversation`.
+    """Resolve a normalized runtime model for Antigravity `agentapi new-conversation`.
 
     Returns None when `--model` should be omitted (inherit default model).
     """
-    if model == "inherit":
-        return None
-    mapped = ANTIGRAVITY_MODEL_FOR_TIER.get(model, model)
-    return None if mapped == "inherit" else mapped
+    cleaned = normalize_model(model)
+    return None if cleaned == "inherit" else cleaned
 
 
 def resolve_pi_model(model: str) -> Optional[str]:
     """Resolve a normalized ULTRON model string for Pi (`pi --model <pattern>`).
 
     - 'inherit' returns None (omit --model so Pi uses its configured default).
-    - Generic tiers ('small', 'medium', 'large') resolve via ULTRON_PI_MODEL_<TIER> env var;
-      if unset, fail loud so multi-provider models are never silently guessed.
     - Explicit models (e.g. 'anthropic/claude-sonnet-4-5:high', 'sonnet:medium') pass through verbatim.
     """
     cleaned = normalize_model(model)
     if cleaned == "inherit":
         return None
-    if cleaned in MODEL_TIERS:
-        env_var = PI_MODEL_TIER_ENVS[cleaned]
-        override = os.environ.get(env_var, "").strip()
-        if not override:
-            raise ValueError(
-                f"Pi has no built-in default for tier '{cleaned}'. "
-                f"Set an explicit model pattern (e.g. 'anthropic/claude-sonnet-4-5:high' or 'sonnet:medium') "
-                f"via --model / 'core.py set-model', use 'inherit', or export {env_var}=<model>."
-            )
-        override_clean = normalize_model(override, source=env_var)
-        if override_clean == "inherit":
-            return None
-        if override_clean in MODEL_TIERS:
-            raise ValueError(
-                f"{env_var}='{override}' cannot point to another generic tier; use an explicit model or 'inherit'."
-            )
-        return override_clean
     return cleaned
 
 
@@ -322,23 +261,6 @@ def resolve_dsh_model(model: str) -> Optional[Tuple[Optional[str], str]]:
     cleaned = normalize_model(model)
     if cleaned == "inherit":
         return None
-    if cleaned in MODEL_TIERS:
-        env_var = DSH_MODEL_TIER_ENVS[cleaned]
-        override = os.environ.get(env_var, "").strip()
-        if override:
-            override_clean = normalize_model(override, source=env_var)
-            if override_clean == "inherit":
-                return None
-            if override_clean in MODEL_TIERS:
-                raise ValueError(
-                    f"{env_var}='{override}' cannot point to another generic tier; use an explicit model or 'inherit'."
-                )
-            cleaned = override_clean
-        else:
-            mapped = DSH_MODEL_FOR_TIER[cleaned]
-            if mapped == "inherit":
-                return None
-            cleaned = mapped
     if "/" in cleaned:
         provider_id, model_id = cleaned.split("/", 1)
         if not provider_id or not model_id:
@@ -358,23 +280,6 @@ def resolve_codex_model(model: str) -> Optional[Tuple[str, Optional[str]]]:
     cleaned = normalize_model(model)
     if cleaned == "inherit":
         return None
-    if cleaned in MODEL_TIERS:
-        env_var = CODEX_MODEL_TIER_ENVS[cleaned]
-        override = os.environ.get(env_var, "").strip()
-        if override:
-            override_clean = normalize_model(override, source=env_var)
-            if override_clean == "inherit":
-                return None
-            if override_clean in MODEL_TIERS:
-                raise ValueError(
-                    f"{env_var}='{override}' cannot point to another generic tier; use an explicit model or 'inherit'."
-                )
-            cleaned = override_clean
-        else:
-            mapped = CODEX_MODEL_FOR_TIER[cleaned]
-            if mapped == "inherit":
-                return None
-            cleaned = mapped
     if ":" in cleaned:
         base, suffix = cleaned.rsplit(":", 1)
         if suffix in CODEX_REASONING_EFFORTS and base:
@@ -580,7 +485,6 @@ def detect_target_repo_guidelines(repo_abs: str | Path) -> Tuple[List[str], str]
 class HarnessAdapter:
     name = ""
     tools: Mapping[str, str] = {}
-    model_for_tier: Mapping[str, str] = {}
 
     def core_cmd(self, core: "UltronCore") -> str:
         raise NotImplementedError
@@ -718,7 +622,6 @@ def _role_worktrees_from_specs(specs: List[Dict[str, Any]]) -> Dict[str, Dict[st
 class AntigravityAdapter(HarnessAdapter):
     name = "antigravity"
     tools = HARNESS_TOOLS["antigravity"]
-    model_for_tier = ANTIGRAVITY_MODEL_FOR_TIER
     cron_tool = "schedule"
     launches_from_cli = True
 
@@ -837,6 +740,9 @@ class AntigravityAdapter(HarnessAdapter):
     @staticmethod
     def live_daemon_env() -> Dict[str, str]:
         if os.environ.get("ANTIGRAVITY_LS_ADDRESS") and os.environ.get("ANTIGRAVITY_CSRF_TOKEN"):
+            if self.model_preferences_file.is_file():
+                self._read_model_preferences_unlocked()
+
             return {}
         daemon_dir = Path(
             os.environ.get(ANTIGRAVITY_DAEMON_DIR_ENV, "").strip()
@@ -849,6 +755,9 @@ class AntigravityAdapter(HarnessAdapter):
                 os.kill(int(meta["pid"]), 0)
             except (OSError, ValueError, KeyError, TypeError):
                 continue
+            if self.model_preferences_file.is_file():
+                self._read_model_preferences_unlocked()
+
             return {
                 "ANTIGRAVITY_LS_ADDRESS": f"localhost:{meta['httpPort']}",
                 "ANTIGRAVITY_CSRF_TOKEN": str(meta["csrfToken"]),
@@ -954,7 +863,6 @@ class AntigravityAdapter(HarnessAdapter):
 class ClaudeCodeAdapter(HarnessAdapter):
     name = "claude-code"
     tools = HARNESS_TOOLS["claude-code"]
-    model_for_tier = CLAUDE_MODEL_FOR_TIER
     cron_tool = "CronCreate"
 
     @staticmethod
@@ -1275,7 +1183,7 @@ class ClaudeCodeAdapter(HarnessAdapter):
             "role_dir": str(role_dir.resolve()),
             "session_name": session_name,
             "model_tier": r["model"],
-            "claude_model": "" if r["model"] == "inherit" else self.model_for_tier.get(r["model"], r["model"]),
+            "claude_model": "" if r["model"] == "inherit" else r["model"],
             "workspace_mode": team["workspace_mode"],
             "role_context": role_context,
             "initial_prompt": boot_prompt,
@@ -1287,7 +1195,6 @@ class OpenCodeAdapter(HarnessAdapter):
 
     name = "opencode"
     tools = HARNESS_TOOLS["opencode"]
-    model_for_tier = OPENCODE_MODEL_TIER_ENVS
     cron_tool = "host-cron (monitored by ULTRON PRIME's Safety Cron)"
     launches_from_cli = True
 
@@ -2170,6 +2077,9 @@ class QueuedTurnAdapter(HarnessAdapter):
             except (OSError, ValueError):
                 working = False
         if not meta_path.is_file():
+            if self.model_preferences_file.is_file():
+                self._read_model_preferences_unlocked()
+
             return {
                 "worker_dir": worker_dir,
                 "meta_missing": True,
@@ -2184,6 +2094,9 @@ class QueuedTurnAdapter(HarnessAdapter):
             if not isinstance(meta, dict):
                 raise ValueError("meta.json root is not a JSON object")
         except (OSError, ValueError) as exc:
+            if self.model_preferences_file.is_file():
+                self._read_model_preferences_unlocked()
+
             return {
                 "worker_dir": worker_dir,
                 "meta_missing": False,
@@ -2251,7 +2164,6 @@ class PiAdapter(QueuedTurnAdapter):
 
     name = "pi"
     tools = HARNESS_TOOLS["pi"]
-    model_for_tier = PI_MODEL_TIER_ENVS
     bin_env = PI_BIN_ENV
     default_bin = "pi"
     needs_external_session_id = False
@@ -2339,7 +2251,6 @@ class DshAdapter(QueuedTurnAdapter):
 
     name = "dsh"
     tools = HARNESS_TOOLS["dsh"]
-    model_for_tier = DSH_MODEL_FOR_TIER
     bin_env = DSH_BIN_ENV
     default_bin = "dsh"
     needs_external_session_id = True
@@ -2474,7 +2385,6 @@ class CodexAdapter(QueuedTurnAdapter):
 
     name = "codex"
     tools = HARNESS_TOOLS["codex"]
-    model_for_tier = CODEX_MODEL_FOR_TIER
     bin_env = CODEX_BIN_ENV
     default_bin = "codex"
     needs_external_session_id = True
@@ -2659,6 +2569,7 @@ class UltronCore:
         templates_dir: Optional[Path | str] = None,
         projects_dir: Optional[Path | str] = None,
         decisions_dir: Optional[Path | str] = None,
+        model_preferences_file: Optional[Path | str] = None,
     ) -> None:
         env_root = os.environ.get("ULTRON_REPO_ROOT")
         self.repo_root = Path(repo_root or env_root or DEFAULT_REPO_ROOT).resolve()
@@ -2687,6 +2598,11 @@ class UltronCore:
             os.environ.get("ULTRON_BLUEPRINTS_DIR") or (default_core / "blueprints")
         ).resolve()
         self._builtin_blueprints_dir = (CORE_DIR / "blueprints").resolve()
+        self.model_preferences_file = Path(
+            model_preferences_file
+            or os.environ.get(MODEL_PREFS_ENV)
+            or (default_core / "model_preferences.json")
+        ).resolve()
 
         self.hive_dir.mkdir(parents=True, exist_ok=True)
         self.threads_dir.mkdir(parents=True, exist_ok=True)
@@ -2755,6 +2671,9 @@ class UltronCore:
 
     def _read_sessions_unlocked(self) -> Dict[str, Dict[str, Any]]:
         if not self.sessions_file.is_file():
+            if self.model_preferences_file.is_file():
+                self._read_model_preferences_unlocked()
+
             return {"agents": {}}
         try:
             raw = json.loads(self.sessions_file.read_text(encoding="utf-8"))
@@ -2864,7 +2783,7 @@ class UltronCore:
                 )
 
             model = normalize_model(
-                raw_t.get("default_model", DEFAULT_MODEL_TIER), f"'{t_manifest}'"
+                raw_t.get("default_model", DEFAULT_MODEL), f"'{t_manifest}'"
             )
             ws = str(raw_t.get("workspace_mode") or "inherit").strip().lower()
             if ws not in VALID_WORKSPACES:
@@ -3474,6 +3393,9 @@ class UltronCore:
                     atomic_write_json(p_file, raw)
                     pruned_from.append(surv_slug)
 
+            if self.model_preferences_file.is_file():
+                self._read_model_preferences_unlocked()
+
             return {"pruned_relationships_in": pruned_from, "removed_projects": target_slugs}
 
     # ------------------------------------------------------------------
@@ -3505,10 +3427,12 @@ class UltronCore:
             if r_slug in seen_roles:
                 raise ValueError(f"Duplicate role '{r_slug}' in blueprint '{slug}'.")
             seen_roles.add(r_slug)
-            r_model = normalize_model(
-                r.get("default_model", DEFAULT_MODEL_TIER),
-                f"role '{r_slug}' of blueprint '{slug}'",
-            )
+            r_tier = str(r.get("recommended_tier", "medium")).strip().lower()
+            if r_tier not in BLUEPRINT_TIERS:
+                raise ValueError(
+                    f"Invalid recommended_tier '{r.get('recommended_tier')}' in role '{r_slug}' "
+                    f"of blueprint '{slug}'. Must be one of {list(BLUEPRINT_TIERS)}."
+                )
             tmpl_rel = str(r.get("template", f"roles/{r_slug}.md.tmpl")).strip()
             tmpl_path = (bp_dir / tmpl_rel).resolve()
             if not tmpl_path.is_file():
@@ -3517,8 +3441,8 @@ class UltronCore:
                 )
             roles.append(
                 {
-                    "default_model": r_model,
                     "mcp_tools": bool(r.get("mcp_tools", True)),
+                    "recommended_tier": r_tier,
                     "responsibilities": str(r.get("responsibilities", "")).strip(),
                     "role": r_slug,
                     "template": tmpl_rel,
@@ -3648,8 +3572,8 @@ class UltronCore:
                 (bp_dir / rel_tmpl_path).write_text(r_tmpl, encoding="utf-8")
                 bp_roles.append(
                     {
-                        "default_model": r["model"],
                         "mcp_tools": bool(r["mcp_tools"]),
+                        "recommended_tier": "medium",
                         "responsibilities": r["responsibilities"],
                         "role": r_slug,
                         "template": rel_tmpl_path,
@@ -3668,6 +3592,324 @@ class UltronCore:
             }
             atomic_write_json(bp_dir / "blueprint.json", manifest)
             return self._load_blueprint_dir(bp_dir)
+
+    # ------------------------------------------------------------------
+    # Git-Tracked Lazy Model Preferences Store (model_preferences.json)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _validate_no_secret_fields(obj: Mapping[str, Any], context: str) -> None:
+        for key in obj:
+            if str(key).strip().lower() in SECRET_FIELD_NAMES:
+                raise ValueError(
+                    f"Secret-like field '{key}' is forbidden in {context}. "
+                    f"Keep credentials in environment variables, never in model_preferences.json."
+                )
+
+    @staticmethod
+    def _validate_provider_endpoint(endpoint: str, slug: str) -> str:
+        cleaned = endpoint.strip()
+        if not cleaned:
+            return ""
+        parsed = urllib.parse.urlsplit(cleaned)
+        if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+            raise ValueError(
+                f"Provider '{slug}' endpoint must not contain embedded credentials (userinfo@host). "
+                f"Keep credentials in environment variables."
+            )
+        return cleaned
+
+    def _validate_model_preferences_data(self, raw: Any) -> Dict[str, Any]:
+        if not isinstance(raw, dict):
+            raise ValueError(
+                f"Invalid schema in '{self.model_preferences_file}': expected JSON object."
+            )
+        self._validate_no_secret_fields(raw, f"'{self.model_preferences_file}'")
+        sv = raw.get("schema_version")
+        if type(sv) is not int or sv != MODEL_PREFS_SCHEMA_VERSION:
+            raise ValueError(
+                f"Unsupported schema_version '{sv}' in '{self.model_preferences_file}'; "
+                f"expected {MODEL_PREFS_SCHEMA_VERSION}."
+            )
+
+        raw_harnesses = raw.get("harnesses", {})
+        if not isinstance(raw_harnesses, dict):
+            raise ValueError(
+                f"Invalid 'harnesses' in '{self.model_preferences_file}': expected JSON object."
+            )
+        clean_harnesses: Dict[str, Dict[str, Any]] = {}
+        for h_key, h_val in raw_harnesses.items():
+            h_slug = harness_adapter(str(h_key).strip()).name
+            if not isinstance(h_val, dict):
+                raise ValueError(
+                    f"Invalid harness entry '{h_key}' in '{self.model_preferences_file}': expected JSON object."
+                )
+            self._validate_no_secret_fields(h_val, f"harnesses['{h_slug}']")
+            entry: Dict[str, Any] = {}
+            for tier in BLUEPRINT_TIERS:
+                if tier not in h_val or not str(h_val[tier]).strip():
+                    raise ValueError(
+                        f"Missing tier '{tier}' in harnesses['{h_slug}'] of '{self.model_preferences_file}'."
+                    )
+                entry[tier] = normalize_model(
+                    str(h_val[tier]), f"harnesses['{h_slug}'].{tier}"
+                )
+            notes = str(h_val.get("notes", "")).strip()
+            if notes:
+                entry["notes"] = notes
+            updated_at = str(h_val.get("updated_at", "")).strip()
+            if updated_at:
+                entry["updated_at"] = updated_at
+            clean_harnesses[h_slug] = entry
+
+        raw_providers = raw.get("providers", {})
+        if not isinstance(raw_providers, dict):
+            raise ValueError(
+                f"Invalid 'providers' in '{self.model_preferences_file}': expected JSON object."
+            )
+        clean_providers: Dict[str, Dict[str, Any]] = {}
+        for p_key, p_val in raw_providers.items():
+            p_slug = validate_slug(str(p_key), "provider slug")
+            if not isinstance(p_val, dict):
+                raise ValueError(
+                    f"Invalid provider entry '{p_key}' in '{self.model_preferences_file}': expected JSON object."
+                )
+            self._validate_no_secret_fields(p_val, f"providers['{p_slug}']")
+            stored_slug = str(p_val.get("slug", p_slug)).strip()
+            if stored_slug != p_slug:
+                raise ValueError(
+                    f"Provider key '{p_slug}' mismatches stored slug '{stored_slug}' in '{self.model_preferences_file}'."
+                )
+            p_name = str(p_val.get("name", "")).strip()
+            if not p_name:
+                raise ValueError(
+                    f"Provider '{p_slug}' must have a non-empty 'name' in '{self.model_preferences_file}'."
+                )
+            p_kind = str(p_val.get("kind", "local")).strip().lower()
+            if p_kind not in VALID_PROVIDER_KINDS:
+                raise ValueError(
+                    f"Provider '{p_slug}' has invalid kind '{p_kind}'. Must be one of {sorted(VALID_PROVIDER_KINDS)}."
+                )
+            p_endpoint = self._validate_provider_endpoint(str(p_val.get("endpoint", "")), p_slug)
+
+            raw_p_harnesses = p_val.get("harnesses", [])
+            if not isinstance(raw_p_harnesses, list):
+                raise ValueError(f"Provider '{p_slug}' field 'harnesses' must be a list.")
+            p_harnesses: List[str] = []
+            for h_item in raw_p_harnesses:
+                h_norm = harness_adapter(str(h_item).strip()).name
+                if h_norm not in p_harnesses:
+                    p_harnesses.append(h_norm)
+
+            raw_p_models = p_val.get("models", [])
+            if not isinstance(raw_p_models, list):
+                raise ValueError(f"Provider '{p_slug}' field 'models' must be a list.")
+            p_models = [
+                normalize_model(str(m), f"providers['{p_slug}'].models")
+                for m in raw_p_models
+                if str(m).strip()
+            ]
+
+            raw_p_tiers = p_val.get("tiers")
+            if not isinstance(raw_p_tiers, dict):
+                raise ValueError(
+                    f"Provider '{p_slug}' must define a 'tiers' object in '{self.model_preferences_file}'."
+                )
+            p_tiers: Dict[str, str] = {}
+            for tier in BLUEPRINT_TIERS:
+                if tier not in raw_p_tiers or not str(raw_p_tiers[tier]).strip():
+                    raise ValueError(
+                        f"Missing tier '{tier}' in providers['{p_slug}'].tiers of '{self.model_preferences_file}'."
+                    )
+                p_tiers[tier] = normalize_model(
+                    str(raw_p_tiers[tier]), f"providers['{p_slug}'].tiers.{tier}"
+                )
+
+            p_entry: Dict[str, Any] = {
+                "slug": p_slug,
+                "name": p_name,
+                "kind": p_kind,
+                "hardware": str(p_val.get("hardware", "")).strip(),
+                "endpoint": p_endpoint,
+                "context_window": str(p_val.get("context_window", "")).strip(),
+                "harnesses": p_harnesses,
+                "models": p_models,
+                "tiers": p_tiers,
+                "notes": str(p_val.get("notes", "")).strip(),
+                "updated_at": str(p_val.get("updated_at", "")).strip(),
+            }
+            clean_providers[p_slug] = p_entry
+
+        return {
+            "schema_version": MODEL_PREFS_SCHEMA_VERSION,
+            "harnesses": clean_harnesses,
+            "providers": clean_providers,
+        }
+
+    def _read_model_preferences_unlocked(self) -> Dict[str, Any]:
+        if not self.model_preferences_file.is_file():
+            return {
+                "schema_version": MODEL_PREFS_SCHEMA_VERSION,
+                "harnesses": {},
+                "providers": {},
+            }
+        try:
+            raw = json.loads(self.model_preferences_file.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                f"Corrupt JSON in '{self.model_preferences_file}': {exc}"
+            ) from exc
+        return self._validate_model_preferences_data(raw)
+
+    def get_model_preferences(
+        self, harness: str = "", provider: str = ""
+    ) -> Dict[str, Any]:
+        clean_h = harness_adapter(harness.strip()).name if harness.strip() else ""
+        clean_p = validate_slug(provider, "provider slug") if provider.strip() else ""
+        with self._lock(exclusive=False):
+            prefs = self._read_model_preferences_unlocked()
+        harnesses = prefs["harnesses"]
+        providers = prefs["providers"]
+        if clean_h:
+            harnesses = {clean_h: harnesses[clean_h]} if clean_h in harnesses else {}
+            if not clean_p:
+                providers = {
+                    k: v
+                    for k, v in providers.items()
+                    if not v["harnesses"] or clean_h in v["harnesses"]
+                }
+        if clean_p:
+            if clean_p not in providers:
+                raise ValueError(
+                    f"Provider '{clean_p}' not found in model preferences."
+                )
+            providers = {clean_p: providers[clean_p]}
+            if not clean_h:
+                harnesses = {}
+        return {
+            "schema_version": prefs["schema_version"],
+            "file": str(self.model_preferences_file),
+            "exists": self.model_preferences_file.is_file(),
+            "harnesses": harnesses,
+            "providers": providers,
+        }
+
+    def set_model_pref(
+        self,
+        harness: str,
+        small: str,
+        medium: str,
+        large: str,
+        notes: str = "",
+    ) -> Dict[str, Any]:
+        clean_h = harness_adapter(harness.strip()).name
+        entry: Dict[str, Any] = {
+            "small": normalize_model(small, f"{clean_h} small"),
+            "medium": normalize_model(medium, f"{clean_h} medium"),
+            "large": normalize_model(large, f"{clean_h} large"),
+            "updated_at": now_iso(),
+        }
+        if notes.strip():
+            entry["notes"] = notes.strip()
+        with self._lock(exclusive=True):
+            prefs = self._read_model_preferences_unlocked()
+            prefs["harnesses"][clean_h] = entry
+            atomic_write_json(self.model_preferences_file, prefs)
+        return {"harness": clean_h, **entry}
+
+    def remove_model_pref(self, harness: str) -> Dict[str, Any]:
+        clean_h = harness_adapter(harness.strip()).name
+        with self._lock(exclusive=True):
+            if not self.model_preferences_file.is_file():
+                raise ValueError(
+                    f"No model preferences file found at '{self.model_preferences_file}'; "
+                    f"harness '{clean_h}' has no saved preference."
+                )
+            prefs = self._read_model_preferences_unlocked()
+            if clean_h not in prefs["harnesses"]:
+                raise ValueError(
+                    f"Harness '{clean_h}' has no saved model preference."
+                )
+            removed = prefs["harnesses"].pop(clean_h)
+            atomic_write_json(self.model_preferences_file, prefs)
+        return {"harness": clean_h, "removed": removed}
+
+    def add_provider(
+        self,
+        slug: str,
+        name: str,
+        small: str,
+        medium: str,
+        large: str,
+        kind: str = "local",
+        hardware: str = "",
+        endpoint: str = "",
+        context_window: str = "",
+        harnesses: Optional[Sequence[str]] = None,
+        models: Optional[Sequence[str]] = None,
+        notes: str = "",
+    ) -> Dict[str, Any]:
+        clean_slug = validate_slug(slug, "provider slug")
+        clean_name = name.strip()
+        if not clean_name:
+            raise ValueError("Provider name cannot be empty.")
+        clean_kind = (kind or "local").strip().lower()
+        if clean_kind not in VALID_PROVIDER_KINDS:
+            raise ValueError(
+                f"Invalid provider kind '{kind}'. Must be one of {sorted(VALID_PROVIDER_KINDS)}."
+            )
+        clean_endpoint = self._validate_provider_endpoint(endpoint, clean_slug)
+        clean_harnesses: List[str] = []
+        for h_item in harnesses or []:
+            if str(h_item).strip():
+                h_norm = harness_adapter(str(h_item).strip()).name
+                if h_norm not in clean_harnesses:
+                    clean_harnesses.append(h_norm)
+        clean_models = [
+            normalize_model(str(m), f"provider '{clean_slug}' models")
+            for m in (models or [])
+            if str(m).strip()
+        ]
+        tiers = {
+            "small": normalize_model(small, f"provider '{clean_slug}' small"),
+            "medium": normalize_model(medium, f"provider '{clean_slug}' medium"),
+            "large": normalize_model(large, f"provider '{clean_slug}' large"),
+        }
+        entry: Dict[str, Any] = {
+            "slug": clean_slug,
+            "name": clean_name,
+            "kind": clean_kind,
+            "hardware": hardware.strip(),
+            "endpoint": clean_endpoint,
+            "context_window": context_window.strip(),
+            "harnesses": clean_harnesses,
+            "models": clean_models,
+            "tiers": tiers,
+            "notes": notes.strip(),
+            "updated_at": now_iso(),
+        }
+        with self._lock(exclusive=True):
+            prefs = self._read_model_preferences_unlocked()
+            prefs["providers"][clean_slug] = entry
+            atomic_write_json(self.model_preferences_file, prefs)
+        return entry
+
+    def remove_provider(self, slug: str) -> Dict[str, Any]:
+        clean_slug = validate_slug(slug, "provider slug")
+        with self._lock(exclusive=True):
+            if not self.model_preferences_file.is_file():
+                raise ValueError(
+                    f"No model preferences file found at '{self.model_preferences_file}'; "
+                    f"provider '{clean_slug}' does not exist."
+                )
+            prefs = self._read_model_preferences_unlocked()
+            if clean_slug not in prefs["providers"]:
+                raise ValueError(
+                    f"Provider '{clean_slug}' does not exist in model preferences."
+                )
+            removed = prefs["providers"].pop(clean_slug)
+            atomic_write_json(self.model_preferences_file, prefs)
+        return {"slug": clean_slug, "removed": removed}
 
     # ------------------------------------------------------------------
     # Org Graph & Team / Role Scaffolding
@@ -3701,7 +3943,7 @@ class UltronCore:
         name: str = "",
         mission: str = "",
         parent_team: Optional[str] = None,
-        default_model: str = DEFAULT_MODEL_TIER,
+        default_model: Optional[str] = None,
         workspace_mode: str = "inherit",
         lead_responsibilities: str = "",
         target_repo: str = "",
@@ -3709,6 +3951,7 @@ class UltronCore:
         harness: str = "",
         lifespan: str = DEFAULT_TEAM_LIFESPAN,
         project: str = "",
+        provider: str = "",
     ) -> Dict[str, Any]:
         clean_slug = validate_slug(slug, "team slug")
         clean_harness = harness_adapter(harness.strip()).name if harness.strip() else ""
@@ -3722,7 +3965,8 @@ class UltronCore:
         if not clean_mission:
             raise ValueError("Team mission cannot be empty.")
 
-        model = normalize_model(default_model)
+        explicit_model = normalize_model(default_model) if default_model is not None else None
+        clean_provider = validate_slug(provider, "provider slug") if provider.strip() else ""
         ws = workspace_mode.strip().lower()
         if ws not in VALID_WORKSPACES:
             raise ValueError(
@@ -3809,6 +4053,50 @@ class UltronCore:
             if not team_agents_path.exists():
                 team_agents_path.write_text(team_agents_md, encoding="utf-8")
 
+            if explicit_model is not None:
+                model = explicit_model
+                tier_map: Optional[Dict[str, str]] = None
+            elif clean_provider:
+                if not self.model_preferences_file.is_file():
+                    raise ValueError(
+                        f"Provider '{clean_provider}' requested, but '{self.model_preferences_file}' "
+                        f"does not exist. Register it first with 'add-provider'."
+                    )
+                prefs = self._read_model_preferences_unlocked()
+                prov_obj = prefs["providers"].get(clean_provider)
+                if not prov_obj:
+                    raise ValueError(
+                        f"Provider '{clean_provider}' not found in '{self.model_preferences_file}'."
+                    )
+                effective_harness = clean_harness or resolve_harness_or_blank(None, self)
+                if (
+                    prov_obj["harnesses"]
+                    and effective_harness
+                    and effective_harness not in prov_obj["harnesses"]
+                ):
+                    raise ValueError(
+                        f"Provider '{clean_provider}' does not support harness '{effective_harness}' "
+                        f"(supported: {prov_obj['harnesses']})."
+                    )
+                tier_map = prov_obj["tiers"]
+                model = tier_map["medium"]
+            else:
+                effective_harness = clean_harness or resolve_harness_or_blank(None, self)
+                prefs = self._read_model_preferences_unlocked()
+                if effective_harness and effective_harness in prefs["harnesses"]:
+                    tier_map = prefs["harnesses"][effective_harness]
+                    model = tier_map["medium"]
+                else:
+                    tier_map = None
+                    model = DEFAULT_MODEL
+                    harness_label = effective_harness or "<current harness>"
+                    print(
+                        f"[ULTRON] Notice: No model preferences saved for harness '{harness_label}'; "
+                        f"roles defaulted to 'inherit'. Configure per-harness tier defaults with "
+                        f"`python3 ultron/core/core.py set-model-pref {harness_label} --small <m> --medium <m> --large <m>`.",
+                        file=sys.stderr,
+                    )
+
             team_manifest: Dict[str, Any] = {
                 "blueprint": clean_bp,
                 "campaign": "off",
@@ -3866,7 +4154,7 @@ class UltronCore:
                     if not r_agents_path.exists():
                         r_agents_path.write_text(with_role_context_import(r_md), encoding="utf-8")
 
-                    r_model = model if model != DEFAULT_MODEL_TIER else r_spec["default_model"]
+                    r_model = tier_map[r_spec["recommended_tier"]] if tier_map else model
                     r_manifest: Dict[str, Any] = {
                         "agent_id": r_id,
                         "mcp_tools": bool(r_spec["mcp_tools"]),
@@ -3965,7 +4253,7 @@ class UltronCore:
                 sessions["agents"].pop(aid, None)
                 self._write_sessions_unlocked(sessions)
 
-            chosen_model = normalize_model(model or team_obj["default_model"])
+            chosen_model = normalize_model(model or team_obj.get("default_model") or DEFAULT_MODEL)
 
             team_dir = self._abs_from_rel(team_obj["hive_path"])
             role_dir = team_dir / "roles" / clean_role
@@ -4941,6 +5229,9 @@ class UltronCore:
 
     def _rollback_worktree(self, provisioned: Optional[Mapping[str, Any]]) -> Dict[str, str]:
         if not provisioned:
+            if self.model_preferences_file.is_file():
+                self._read_model_preferences_unlocked()
+
             return {}
         errors: Dict[str, str] = {}
         clean_team = str(provisioned["team_slug"])
@@ -5500,6 +5791,9 @@ class UltronCore:
                 "status": "disabled",
             }
             self._write_sessions_unlocked(sessions)
+            if self.model_preferences_file.is_file():
+                self._read_model_preferences_unlocked()
+
             return {
                 "agent_id": aid,
                 "previous_conversation_id": old_uuid,
@@ -5553,6 +5847,9 @@ class UltronCore:
                     for r_json in (s_dir / "roles").glob("*/role.json"):
                         r_json.unlink(missing_ok=True)
                     (s_dir / "team.json").unlink(missing_ok=True)
+
+            if self.model_preferences_file.is_file():
+                self._read_model_preferences_unlocked()
 
             return {
                 "deleted_files": delete_files,
@@ -6907,6 +7204,9 @@ class UltronCore:
                         f"Missing '*.jsonl merge=union' in '{d_gitattr}'."
                     )
 
+            if self.model_preferences_file.is_file():
+                self._read_model_preferences_unlocked()
+
             return {
                 "agents": len(agents_by_id),
                 "decisions": len(decisions),
@@ -7452,7 +7752,14 @@ Invoke as: `python3 ultron/core/core.py <command> [args]`
 
 ## 5. Diagnostics & Prime Lifecycle Flags
   python3 ultron/core/core.py liveness [team] [--explain] [--json]
-  # Prime only: create-team --workspace inherit|branch (per-team Git worktree); stop-team [--cascade] [--force-worktree]
+  python3 ultron/core/core.py model-prefs [--harness <h> | --provider <p>] [--json]
+  # Prime only:
+  #   create-team --workspace inherit|branch --provider <slug> --model <id|inherit>
+  #   stop-team [--cascade] [--force-worktree]
+  #   set-model-pref <harness> --small <m> --medium <m> --large <m> [--notes <text>]
+  #   remove-model-pref <harness>
+  #   add-provider --slug <s> --name <n> --small <m> --medium <m> --large <m> [...]
+  #   remove-provider <slug>
 
 ## 6. Governance Rules
   - Never poll the board in a loop; post your update, doorbell the next peer, and end your turn.
@@ -7552,9 +7859,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_ct.add_argument(
         "--model",
-        default=DEFAULT_MODEL_TIER,
+        default=None,
         type=normalize_model,
-        help=f"Default model tier ({', '.join(sorted(VALID_MODELS))}) or explicit model ID (default: {DEFAULT_MODEL_TIER})",
+        help="Override model for all roles ('inherit' or explicit model ID; overrides --provider and harness preferences)",
+    )
+    p_ct.add_argument(
+        "--provider",
+        default="",
+        help="Optional named GPU provider slug from ultron/core/model_preferences.json",
     )
     p_ct.add_argument(
         "--workspace",
@@ -7603,7 +7915,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--model",
         default=None,
         type=normalize_model,
-        help=f"Override model tier ({', '.join(sorted(VALID_MODELS))}) or explicit model ID for this role",
+        help="Override model ('inherit' or explicit model ID) for this role",
     )
     p_ar.add_argument(
         "--read-only",
@@ -7631,11 +7943,43 @@ def build_parser() -> argparse.ArgumentParser:
     p_sh.add_argument("--role", default=None, help="Optional single role slug to override instead of the team default")
     p_sh.add_argument("--clear", action="store_true", help="Clear harness override back to inheriting team/Prime")
 
-    p_sm = add_cmd("set-model", "Update the persisted model tier or explicit model ID for a team or single role (Prime-only)")
+    p_sm = add_cmd("set-model", "Update the persisted model ('inherit' or explicit model ID) for a team or single role (Prime-only)")
     p_sm.add_argument("team", help="Team slug")
-    p_sm.add_argument("model", nargs="?", default="", help=f"Model tier ({', '.join(sorted(VALID_MODELS))}) or explicit model ID; omit with --role --clear")
+    p_sm.add_argument("model", nargs="?", default="", help="Explicit model ID or 'inherit'; omit with --role --clear")
     p_sm.add_argument("--role", default=None, help="Optional single role slug to update instead of the whole team")
     p_sm.add_argument("--clear", action="store_true", help="With --role, clear role override to inherit team default_model")
+
+    # model-prefs / set-model-pref / remove-model-pref / add-provider / remove-provider
+    p_mp = add_cmd("model-prefs", "Show saved per-harness model preferences and named providers")
+    p_mp.add_argument("--harness", default="", help="Filter by harness slug")
+    p_mp.add_argument("--provider", default="", help="Filter by provider slug")
+
+    p_smp = add_cmd("set-model-pref", "Set per-harness small/medium/large model preferences (Prime-only)")
+    p_smp.add_argument("harness", help=f"Harness slug ({', '.join(sorted(HARNESS_ADAPTERS))})")
+    p_smp.add_argument("--small", required=True, type=normalize_model, help="Explicit model ID (or 'inherit') for small tier")
+    p_smp.add_argument("--medium", required=True, type=normalize_model, help="Explicit model ID (or 'inherit') for medium tier")
+    p_smp.add_argument("--large", required=True, type=normalize_model, help="Explicit model ID (or 'inherit') for large tier")
+    p_smp.add_argument("--notes", default="", help="Optional notes for this harness preference")
+
+    p_rmp = add_cmd("remove-model-pref", "Remove saved model preferences for a harness (Prime-only)")
+    p_rmp.add_argument("harness", help=f"Harness slug ({', '.join(sorted(HARNESS_ADAPTERS))})")
+
+    p_ap = add_cmd("add-provider", "Register or update a named self-hosted/external GPU provider (Prime-only)")
+    p_ap.add_argument("--slug", required=True, help="Provider slug (kebab-case)")
+    p_ap.add_argument("--name", required=True, help="Human-readable provider name")
+    p_ap.add_argument("--kind", default="local", choices=sorted(VALID_PROVIDER_KINDS), help="Provider kind (local or remote)")
+    p_ap.add_argument("--hardware", default="", help="Hardware description (e.g. 'NVIDIA RTX 4070 Ti Super 16GB')")
+    p_ap.add_argument("--endpoint", default="", help="Provider API base URL (no embedded credentials)")
+    p_ap.add_argument("--context-window", default="", help="Effective context window (e.g. '64K')")
+    p_ap.add_argument("--harnesses", default="", help="Comma-separated compatible harness slugs")
+    p_ap.add_argument("--models", default="", help="Comma-separated explicit model IDs served by this provider")
+    p_ap.add_argument("--small", required=True, type=normalize_model, help="Explicit model ID for small tier")
+    p_ap.add_argument("--medium", required=True, type=normalize_model, help="Explicit model ID for medium tier")
+    p_ap.add_argument("--large", required=True, type=normalize_model, help="Explicit model ID for large tier")
+    p_ap.add_argument("--notes", default="", help="Optional provider notes")
+
+    p_rp = add_cmd("remove-provider", "Remove a named provider from model preferences (Prime-only)")
+    p_rp.add_argument("slug", help="Provider slug to remove")
 
     p_db = add_cmd("doorbell", "Wake an agent on any harness from a shell")
     p_db.add_argument("agent_id", nargs="?", default=None, help="Target agent id (e.g. docs/lead or ultron-prime)")
@@ -8210,7 +8554,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 for r in bp["roles"]:
                     ro_tag = " [read-only]" if not r["write_tools"] else ""
                     print(
-                        f"    - {r['role']:<14} ({r['title']}, model={r['default_model']}{ro_tag}): {r['responsibilities']}"
+                        f"    - {r['role']:<14} ({r['title']}, recommended_tier={r['recommended_tier']}{ro_tag}): {r['responsibilities']}"
                     )
 
         elif cmd == "save-blueprint":
@@ -8248,6 +8592,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 harness=args.harness,
                 lifespan=chosen_lifespan,
                 project=args.project,
+                provider=args.provider,
             )
             if args.json:
                 print(json.dumps(res, indent=2, sort_keys=True))
@@ -8306,6 +8651,88 @@ def main(argv: Optional[List[str]] = None) -> int:
                 print(f"[ULTRON] Role '{res['agent_id']}' model -> {res['model']}")
             else:
                 print(f"[ULTRON] Team '{res['slug']}' (and all {len(res['roles'])} role(s)) model -> {res['default_model']}")
+
+        elif cmd == "model-prefs":
+            res = core.get_model_preferences(harness=args.harness, provider=args.provider)
+            if args.json:
+                print(json.dumps(res, indent=2, sort_keys=True))
+            else:
+                status_note = "present" if res["exists"] else "not yet created (no preferences saved)"
+                print(f"[ULTRON] Model Preferences ({res['file']} — {status_note}):")
+                if res["harnesses"]:
+                    print("  Harnesses:")
+                    for h_slug, h_obj in sorted(res["harnesses"].items()):
+                        print(
+                            f"    - {h_slug}: small={h_obj['small']}, medium={h_obj['medium']}, large={h_obj['large']}"
+                        )
+                else:
+                    print("  Harnesses: (none)")
+                if res["providers"]:
+                    print("  Providers:")
+                    for p_slug, p_obj in sorted(res["providers"].items()):
+                        hw = f" [{p_obj['hardware']}]" if p_obj.get("hardware") else ""
+                        ep = f" @ {p_obj['endpoint']}" if p_obj.get("endpoint") else ""
+                        print(
+                            f"    - {p_slug} ({p_obj['name']}, {p_obj['kind']}{hw}{ep}): "
+                            f"small={p_obj['tiers']['small']}, medium={p_obj['tiers']['medium']}, large={p_obj['tiers']['large']}"
+                        )
+                else:
+                    print("  Providers: (none)")
+
+        elif cmd == "set-model-pref":
+            res = core.set_model_pref(
+                harness=args.harness,
+                small=args.small,
+                medium=args.medium,
+                large=args.large,
+                notes=args.notes,
+            )
+            if args.json:
+                print(json.dumps(res, indent=2, sort_keys=True))
+            else:
+                print(
+                    f"[ULTRON] Saved model preferences for '{res['harness']}': "
+                    f"small={res['small']}, medium={res['medium']}, large={res['large']}"
+                )
+
+        elif cmd == "remove-model-pref":
+            res = core.remove_model_pref(args.harness)
+            if args.json:
+                print(json.dumps(res, indent=2, sort_keys=True))
+            else:
+                print(f"[ULTRON] Removed model preferences for '{res['harness']}'.")
+
+        elif cmd == "add-provider":
+            h_list = [h.strip() for h in args.harnesses.split(",") if h.strip()] if args.harnesses else []
+            m_list = [m.strip() for m in args.models.split(",") if m.strip()] if args.models else []
+            res = core.add_provider(
+                slug=args.slug,
+                name=args.name,
+                small=args.small,
+                medium=args.medium,
+                large=args.large,
+                kind=args.kind,
+                hardware=args.hardware,
+                endpoint=args.endpoint,
+                context_window=args.context_window,
+                harnesses=h_list,
+                models=m_list,
+                notes=args.notes,
+            )
+            if args.json:
+                print(json.dumps(res, indent=2, sort_keys=True))
+            else:
+                print(
+                    f"[ULTRON] Saved provider '{res['slug']}' ({res['name']}): "
+                    f"small={res['tiers']['small']}, medium={res['tiers']['medium']}, large={res['tiers']['large']}"
+                )
+
+        elif cmd == "remove-provider":
+            res = core.remove_provider(args.slug)
+            if args.json:
+                print(json.dumps(res, indent=2, sort_keys=True))
+            else:
+                print(f"[ULTRON] Removed provider '{res['slug']}'.")
 
         elif cmd == "doorbell":
             target_id = args.agent_id or args.target_opt

@@ -57,6 +57,15 @@ def compute_state_etag(core: Any) -> str:
             )
         except OSError:
             pass
+    model_prefs_file = getattr(core, "model_preferences_file", None)
+    if model_prefs_file and model_prefs_file.is_file():
+        try:
+            st = model_prefs_file.stat()
+            entries.append(
+                f"ultron/core/model_preferences.json:{st.st_ino}:{st.st_mtime_ns}:{st.st_size}"
+            )
+        except OSError:
+            pass
 
     seen_dirs: set[Path] = set()
     watch_dirs: List[Path] = [
