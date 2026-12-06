@@ -34,7 +34,7 @@ Furthermore, workspace sessions maintain a **neutral engineering baseline**:
 ### 2. Sole Lifecycle & Provisioning Authority on ULTRON PRIME
 To prevent runaway agent proliferation and cascading costs, provisioning authority is strictly centralized:
 - **Centralized Spawning**: Only ULTRON PRIME creates teams, adds roles, and spawns or stops sessions (`spawn-team`, `stop-team`). Spawned Team Leads and Specialists never spawn agents; each harness enforces this, and `core.py` refuses lifecycle commands from a role's shell.
-- **Token Efficiency & Model Tiering**: Roles take a neutral tier (`small`, `medium`, `large`, or `inherit`) that each harness maps to its own models. Roles default to `medium`; heavier tiers are reserved for ULTRON PRIME or explicit User-authorized deep dives.
+- **Token Efficiency & Model Preferences**: Runtime roles accept `"inherit"` or explicit harness-native model IDs (never hardcoded tier guesses). Blueprints declare advisory `recommended_tier` (`small`, `medium`, `large`) per role, which `create-team` resolves via the lazy Git-tracked Model Preferences Store (`ultron/core/model_preferences.json`) or `--provider <slug>` (defaulting to `"inherit"` when unmapped).
 - **Dynamic Lifecycle Conservation (`permanent` vs. `ephemeral`):** Teams are not kept running indefinitely. When a team finishes its assigned milestone, ULTRON PRIME stands it down (`stop-team`). Standing `permanent` teams keep their project binding, charters, and context visible across wake/sleep cycles with zero Git churn, while `--ephemeral` task pods auto-archive on stand-down to keep default org views clutter-free.
 
 ### 3. Arbitrary `N`-Layer Hive Tree (`ultron/hive/`) & Flat Intra-Team Roles
@@ -160,11 +160,11 @@ Create teams and add specialized roles across any layer depth:
 
 ```bash
 # 1. Create a Layer-1 team (automatically scaffolds ultron/hive/backend/ and backend/lead)
+#    Resolves models from ultron/core/model_preferences.json (or --provider), else 'inherit'
 python3 ultron/core/core.py create-team \
   --slug backend \
   --name "Backend Engineering" \
-  --mission "Implement core service APIs and database access layers" \
-  --model medium
+  --mission "Implement core service APIs and database access layers"
 
 # 2. Add specialist roles to the team
 python3 ultron/core/core.py add-role \

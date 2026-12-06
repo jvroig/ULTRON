@@ -14,7 +14,7 @@ delivery, mixed hives, shell doorbell) is in [ARCHITECTURE.md §7.2 and §8](ARC
 | Stop a team | `stop-team` stops every session and disables the team | `stop-team` disables the team directly (`agentapi` has no delete RPC; parked idle conversations consume zero tokens) | `stop-team` aborts & deletes every session (`POST /abort` + `DELETE`) and disables the team |
 | Check roles are running | `liveness [team]` checks `claude agents --json`; exits 1 if a role is gone | `liveness [team]` checks `agentapi get-conversation-metadata <uuid>`; exits 1 if a role is gone | `liveness [team]` checks `GET /experimental/session` + `/session/status`; exits 1 if a role is gone |
 | Safety heartbeat | `CronCreate` | `schedule` | host-side cron/timer calling `core.py doorbell ultron-prime "..."` (roles monitored by Prime's Safety Cron) |
-| Model tiers `small` / `medium` / `large` | haiku / sonnet / opus | `gemini-4-hydrogen-medium` / `inherit` / `gemini-4-argon-medium` (plus any explicit Antigravity model ID via `--model` or `set-model`) | explicit `provider/model` (e.g. `ollama/qwen3-coder:32b`), `inherit` (`opencode.json` default), or `ULTRON_OPENCODE_MODEL_{SMALL,MEDIUM,LARGE}` (fails loud if unset) |
+| Runtime models | `"inherit"` or explicit Claude model ID (`haiku`, `sonnet`, `opus`, or full ID) via `--model`, `set-model`, or `model_preferences.json` | `"inherit"` (omits `--model`) or explicit Antigravity model ID (e.g. `gemini-4-hydrogen-medium`, `gemini-4-argon-medium`) via `--model`, `set-model`, or `model_preferences.json` | `"inherit"` (`opencode.json` default) or explicit `provider/model` (e.g. `ollama/qwen3-coder:32b`) via `--model`, `--provider`, `set-model`, or `model_preferences.json` |
 
 ## Claude Code requirements
 
@@ -44,10 +44,9 @@ Sessions are named `ultron--<team>--<role>`; that name is the role's doorbell ad
   `agentapi get-conversation-metadata <uuid>`. Because `agentapi` does not expose a `delete`/`abort`
   command, `stop-team` marks the team `disabled` directly (parked idle conversations consume zero
   tokens, though they remain in the Antigravity UI sidebar until manually archived/deleted).
-- **Model mapping & explicit IDs:** Portable tiers map to `small -> gemini-4-hydrogen-medium`,
-  `medium -> inherit` (omits `--model`), and `large -> gemini-4-argon-medium`. Any explicit
-  Antigravity model ID (e.g. `gemini-4-argon-high`, `gemini-4-neon-xhigh`, `gemini-3.8-flash-low`)
-  can be passed via `--model` or updated with `core.py set-model`.
+- **Explicit models & `inherit`:** Pass `"inherit"` (omits `--model`) or any explicit
+  Antigravity model ID (e.g. `gemini-4-hydrogen-medium`, `gemini-4-argon-high`, `gemini-4-neon-xhigh`)
+  via `--model`, `core.py set-model`, or per-harness defaults in `ultron/core/model_preferences.json` (`set-model-pref`).
 - **Git worktree isolation (`workspace_mode: branch`):** Supported. Every role's
   `role_context.generated.md` and boot prompt point to the team's isolated worktree under
   `ultron/core/.runtime/worktrees/<team>/` (inside the active ULTRON workspace).
@@ -72,8 +71,8 @@ Sessions are named `ultron--<team>--<role>`; that name is the role's doorbell ad
   environment.
 - **Explicit models (zero silent guessing):** Pass explicit `provider/model` strings (e.g.
   `ollama/qwen3-coder:32b`, `vllm/deepseek-r1:32b`) via `create-team --model`, `add-role --model`,
-  or `set-model`; pass `inherit` to intentionally use the default model configured in
-  `opencode.json`; or export `ULTRON_OPENCODE_MODEL_{SMALL,MEDIUM,LARGE}` to map blueprint tiers.
+  `set-model`, or a named GPU provider (`create-team --provider <slug>` / `add-provider`); or pass
+  `inherit` to use the default model configured in `opencode.json`.
 - **Hard permissions & `opencode.json` requirement:** `spawn-team` attaches a `PermissionRuleset` to
   every session denying `task` (no rogue subagents), `question` (never hang headless), Prime-only
   `core.py` lifecycle commands, and `edit`/`write`/`apply_patch` on `read_only_mode` roles. Because
@@ -101,7 +100,7 @@ Sessions are named `ultron--<team>--<role>`; that name is the role's doorbell ad
   `--append-system-prompt`. On `read_only_mode` roles, passes `--tools read,bash,grep,find,ls` to
   strip `edit` and `write` at the harness level while keeping `bash` for `core.py`.
 - **Models:** Pass explicit patterns (`anthropic/claude-sonnet-4-5:high`, `sonnet:medium`), `inherit`,
-  or set `ULTRON_PI_MODEL_{SMALL,MEDIUM,LARGE}` (fails loud on unmapped tiers).
+  or configure `set-model-pref pi` / `add-provider` in `ultron/core/model_preferences.json`.
 
 ## DeepSeek Harness requirements (`dsh`)
 
@@ -116,9 +115,9 @@ Sessions are named `ultron--<team>--<role>`; that name is the role's doorbell ad
   configured in `$DSH_HOME`.
 - **Turn-based queue & session capture:** Boot runs `dsh --profile headless --json --permission-mode workspace-write --approval-policy never`
   and captures `sessionId` from the JSONL stream; subsequent doorbells resume via `--session-id <id>`.
-- **Per-role models (`--patch`):** Portable tiers map to `small -> deepseek-flash`, `medium -> inherit`,
-  `large -> deepseek-reasoner` (overridable via `ULTRON_DSH_MODEL_{SMALL,MEDIUM,LARGE}` or explicit
-  `<model>` / `<provider>/<model>`). Non-`inherit` models generate a Cordis `model.patch.yml` targeting
+- **Per-role models (`--patch`):** Pass `"inherit"` or an explicit `<model>` / `<provider>/<model>`
+  (e.g. `deepseek-reasoner`, `openai/gpt-5`) via `--model`, `set-model`, `set-model-pref dsh`, or `--provider`.
+  Non-`inherit` models generate a Cordis `model.patch.yml` targeting
   `agent-default-model` with an explicit `provider` (defaulting to `ULTRON_DSH_PROVIDER` / `deepseek-official`)
   passed via `--patch`. For local OpenAI-compatible servers (e.g. `llama-server`, Ollama, vLLM), configure
   a custom provider under `llm-pi-ai` (`api: openai-completions`) in `$DSH_HOME/profiles/headless/cordis.patch.yml`
@@ -136,8 +135,8 @@ Sessions are named `ultron--<team>--<role>`; that name is the role's doorbell ad
   and captures `thread_id` from the first `{"type":"thread.started","thread_id":"..."}` event; subsequent
   doorbells pass the same `-C` / `-s workspace-write` / `--add-dir` flags before `resume <thread_id>` so
   resumed turns retain write access instead of falling back to Codex's default `read-only` sandbox.
-- **Models & reasoning effort:** Portable tiers map to `small -> gpt-6-luna`, `medium -> inherit`,
-  `large -> gpt-5.6-terra` (overridable via `ULTRON_CODEX_MODEL_{SMALL,MEDIUM,LARGE}`). Explicit models
+- **Models & reasoning effort:** Pass `"inherit"` or an explicit Codex model ID (e.g. `gpt-5.6-terra`,
+  `gpt-6-luna`) via `--model`, `set-model`, or `set-model-pref codex`. Explicit models
   support an optional `:<effort>` suffix (`low`, `medium`, `high`, `xhigh`, e.g. `gpt-5.6-terra:high` →
   `-m gpt-5.6-terra -c model_reasoning_effort="high"`).
 - **External repos & OS sandbox read-only:** Read-write roles run with `-C <target_repo> -s workspace-write --add-dir <ultron_root>`.

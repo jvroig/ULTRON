@@ -22,6 +22,7 @@ ultron/
 │       ├── .gitattributes       # `*.jsonl merge=union` for conflict-free Git branch merges
 │       └── t-YYYYMMDD-xxxxxxxx.jsonl
 │   # Lazily created on first write:
+│   # ├── model_preferences.json           # Per-harness tier defaults & named GPU providers
 │   # ├── projects/<project-slug>.json      # Projects catalog, hierarchy & relationships
 │   # └── decisions/d-YYYYMMDD-xxxxxxxx.jsonl # Append-only Prime Decisions ledger (`merge=union`)
 └── hive/
@@ -108,8 +109,15 @@ python3 ultron/core/core.py teams [--status active|disabled] [--project <slug>] 
 python3 ultron/core/core.py verify
 python3 ultron/core/core.py stats
 
-# Create teams (Layer 1 or nested Layer 2..N via --parent) & bind project/lifespan
-python3 ultron/core/core.py create-team --slug api --name "API Team" --mission "REST & RPC endpoints" [--project web] [--lifespan permanent | --ephemeral]
+# Create teams (Layer 1 or nested Layer 2..N via --parent) & bind project/lifespan/provider
+python3 ultron/core/core.py create-team --slug api --name "API Team" --mission "REST & RPC endpoints" [--project web] [--lifespan permanent | --ephemeral] [--provider <slug>] [--model <id|inherit>]
+
+# Manage Git-tracked Model Preferences Store (set/remove commands are Prime-only)
+python3 ultron/core/core.py model-prefs [--harness <h> | --provider <p>] [--json]
+python3 ultron/core/core.py set-model-pref <harness> --small <m> --medium <m> --large <m> [--notes "<text>"]
+python3 ultron/core/core.py remove-model-pref <harness>
+python3 ultron/core/core.py add-provider --slug <slug> --name "<name>" --kind local|remote [--hardware "<hw>"] [--endpoint "<url>"] [--context-window "<ctx>"] [--harnesses h1,h2] [--models m1,m2] --small <m> --medium <m> --large <m>
+python3 ultron/core/core.py remove-provider <slug>
 python3 ultron/core/core.py add-role --team api --role coder --title "API Developer" --responsibilities "Implement endpoints"
 python3 ultron/core/core.py create-team --slug auth --parent api --name "Auth Subteam" --mission "Token verification"
 python3 ultron/core/core.py set-project api web [--cascade]

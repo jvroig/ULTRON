@@ -111,12 +111,8 @@ behavioural boundary to their role context, naming the harness's own tools:
 On Antigravity the shell (`run_command`) is gated under `EnableWriteTools`, so every payload sets
 `EnableWriteTools = True` and relies on this boundary.
 
-#### Invariant 3: Model Tiering & Cost Conservation
-Roles take a neutral tier: `small`, `medium`, `large` or `inherit` (legacy `flash_lite`, `flash`,
-`pro` load as aliases). Each adapter maps the tier to its harness's models. Roles default to
-`medium` (mapped to `sonnet` on Claude Code and `inherit` on Antigravity so subagents run on
-Prime's active Gemini 4 Hydrogen model instead of legacy `flash`); `large` and explicit `inherit`
-overrides (for frontier Primes) are reserved for `ultron-prime` or explicit User authorization.
+#### Invariant 3: Strict Runtime Models & Preferences Store
+Runtime roles (`role.json`) accept **only** `"inherit"` or an explicit harness-native model ID (`MODEL_ID_RE`), failing loud on symbolic tiers (`small`, `medium`, `large`) and legacy aliases (`flash_lite`, `flash`, `pro`). Blueprints declare advisory `recommended_tier` (`small`, `medium`, `large`) per role, which `create-team` resolves at creation time via the lazy Git-tracked Model Preferences Store (`ultron/core/model_preferences.json` — per-harness preferences or named `--provider` GPU servers), falling back cleanly to `"inherit"` when unmapped.
 
 ---
 
@@ -137,7 +133,7 @@ Tracks the persistent organizational metadata for a team.
 ```json
 {
   "created_at": "2026-11-07T10:08:13.469120Z",
-  "default_model": "medium",
+  "default_model": "inherit",
   "harness": "claude-code",
   "hive_path": "ultron/hive/docs",
   "layer": 1,
@@ -156,7 +152,7 @@ Tracks the persistent organizational metadata for a team.
 - `mission` *(string, required)*: Core mandate and operational boundaries of the team.
 - `layer` *(integer, required)*: Depth in the organizational hierarchy (1 for top-level teams reporting to Prime; `parent.layer + 1` for subteams).
 - `parent_team` *(string | null, required)*: Slug of parent team, or `null` if attached to `ultron-prime`.
-- `default_model` *(string, required)*: Default model tier (`small`, `medium`, `large`, `inherit`).
+- `default_model` *(string, required)*: Default runtime model (`"inherit"` or an explicit model ID).
 - `harness` *(string, optional)*: Default harness the team runs on (`antigravity`, `claude-code`, `opencode`, `pi`, `dsh`, `codex`). Absent ⇒ Prime's harness. Set by `create-team --harness` or `set-harness` (team must be stopped); individual roles can override this in `role.json` via `add-role --harness` or `set-harness <team> --role <role> <harness>`.
 - `lifespan` *(string, optional, default `"permanent"`)*: `"permanent"` for standing project-owning teams (retained in `org-tree`, `teams`, and `directory --all` while `disabled`), or `"ephemeral"` for disposable task pods auto-archived on stand-down. Manageable via `set-lifespan`.
 - `archived` *(boolean, optional, default `false`)*: Automatically set to `true` by `disable-team` when `lifespan == "ephemeral"` (and cleared upon `activate-team` / `activate-agent`). Archived teams are hidden from default `org-tree`, `teams`, and `directory` views unless `--all` or `--archived` is passed; non-archived children of archived parents are promoted cleanly in `format_org_tree`.
@@ -174,7 +170,7 @@ Tracks the domain charter and tool privileges for a specific specialist role.
 {
   "agent_id": "docs/writer",
   "mcp_tools": true,
-  "model": "medium",
+  "model": "inherit",
   "registered_at": "2026-11-07T10:08:13.488100Z",
   "responsibilities": "Author public-ready README.md and comprehensive as-implemented docs/ARCHITECTURE.md grounded strictly in ultron/core/core.py, ultron/core/ULTRON_PRIME.md, and templates.",
   "role": "writer",
@@ -681,7 +677,7 @@ All harnesses render one template, `role_context.md.tmpl`, with harness placehol
 - **OpenCode & Queued-Turn Harnesses (`pi`, `dsh`, `codex`):** write `<role_dir>/role_context.generated.md` and pass/instruct the role to load it at boot (Pi additionally attaches it via `--append-system-prompt`).
 
 ### 8.4 Mixed Hives (Per-Team & Per-Role Harnesses)
-- Harnesses and models follow clean inheritance: `role.json` override → `team.json` default → Prime's harness (`add-role --harness`, `set-harness <team> [--role <role>]`, `set-model <team> [--role <role>]`).
+- Harnesses and models follow clean inheritance: `role.json` override → `team.json` default → Prime's harness (`add-role --harness`, `set-harness <team> [--role <role>]`, `set-model <team> [--role <role>]`). Blueprint `recommended_tier` resolution at `create-team` time follows: explicit `--model` → `--provider <slug>` → `model_preferences.json["harnesses"][harness]` → `"inherit"`.
 - A single team (including blueprints like `coding-light`) can mix roles across all 6 harnesses (`antigravity`, `claude-code`, `opencode`, `pi`, `dsh`, `codex`) — e.g., Antigravity Lead + Claude Code Spec + Codex/Pi/DSH Dev + local GPU OpenCode QA.
 - All 6 harnesses (`antigravity`, `claude-code`, `opencode`, `pi`, `dsh`, `codex`) have `launches_from_cli = True`, so `spawn-team` preflights and launches all involved harnesses in a single pass with cross-harness rollback on error, and `stop-team` (including `--cascade`) tears down all involved harnesses cleanly.
 - Inside a mixed-harness team, all roles (including Claude Code) route intra-team wakes through `core.py doorbell` (§7.2); `liveness` probes each harness separately.
