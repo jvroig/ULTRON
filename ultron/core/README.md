@@ -159,8 +159,8 @@ python3 ultron/core/core.py directory --team api
 # Resolve an active agent's doorbell address
 python3 ultron/core/core.py whois api/lead --id-only
 
-# Wake an agent on any harness from a shell
-python3 ultron/core/core.py doorbell auth/lead "Posted on Thread a3f91c4e" --from api/lead
+# Wake an agent on any harness from a shell (pass --verify to wait briefly for pickup/crash checks)
+python3 ultron/core/core.py doorbell auth/lead "Posted on Thread a3f91c4e" --from api/lead [--verify]
 
 # List registered roles
 python3 ultron/core/core.py agents --team api

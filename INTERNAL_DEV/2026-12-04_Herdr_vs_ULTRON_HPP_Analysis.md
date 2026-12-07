@@ -132,21 +132,23 @@ Prioritized by impact and architectural fit:
 
 ### P0 — High Impact, High Architectural Fit
 
-1. **Implement `workspace_mode: branch` Using `herdr`'s Git Worktree Pattern**
+1. **`[DONE]` Implement `workspace_mode: branch` Using `herdr`'s Git Worktree Pattern**
    - **What to borrow:** First-class `<worktree_root>/<repo>/<branch-slug>` creation, safe-directory trust gating (`--trust-repository`), and clean teardown (`herdr` `src/worktree.rs`).
    - **ULTRON / HPP Fit:** `VALID_WORKSPACES` (`core.py:99`) and `team.json` (`core.py:3593`) **already declare `workspace_mode: branch`**, but all 6 adapters currently reject or ignore it. Implementing per-role (or per-team) git worktree provisioning in `spawn_team` / `stop_team` directly eliminates ULTRON's #1 parallel-coding sharp edge (shared working-tree collisions).
 
-2. **Add a Self-Teaching `--skill` Flag & Concise Agent Help Footer to `core.py`**
+2. **`[DONE]` Add a Self-Teaching `--skill` Flag & Concise Agent Help Footer to `core.py`**
    - **What to borrow:** `herdr --skill` + `AGENT_HELP_FOOTER` (`src/cli.rs:47-53`) embedding the canonical agent quick-reference directly in the CLI binary.
    - **ULTRON / HPP Fit:** We already saw smaller models (Qwen3.5 9B) burn turns guessing CLI flags during our shakedown, which prompted our `--as`/`--body`/`--target`/`--message` aliases (`c9c0235`) and unified `role_context.md.tmpl` quick-reference (`94c5f86`). Adding `python3 ultron/core/core.py --skill` + a concise `--help` footer makes `core.py` self-teaching even outside `role_context.generated.md`.
 
-3. **Surface Non-Zero Turn Exit Codes & Post-Doorbell Activity Verification in `liveness` / `doorbell`**
+3. **`[DONE]` Surface Non-Zero Turn Exit Codes & Post-Doorbell Activity Verification in `liveness` / `doorbell`**
    - **What to borrow:** `herdr`'s `agent_blocked` / `agent_prompt_stalled` post-submission activity gate (`skills/herdr/SKILL.md:145-147`) and `agent explain` diagnostics (`src/api/schema.rs:84`).
    - **ULTRON / HPP Fit:** Immediately fix `QueuedTurnAdapter.probe()` (`core.py:2030-2043`) to inspect `meta["last_exit_code"]` (`core.py:1710`) and report `errored` instead of `alive (idle (turn-based))`, and add a `core.py liveness --explain` / optional `--verify` check on `doorbell` to confirm the target worker picked up the turn (and detect stalled/approval-blocked turns early).
 
 ### P1 — Medium-Term High-Leverage Upgrades
 
-4. **Build a `HerdrAdapter` (7th Harness Adapter) to Use `herdr` as a Unified PTY Execution Plane**
+4. **`[ABSTAIN / NO-IMPLEMENT]` Build a `HerdrAdapter` (7th Harness Adapter) to Use `herdr` as a Unified PTY Execution Plane**
+   - **Decision (2026-12-07):** Explicitly deferred/abstained — ULTRON/HPP will not target `herdr` as a runtime adapter.
+   - *(Original architectural notes preserved below for historical context:)*
    - **What to borrow / integrate:** `herdr`'s local JSON socket API (`agent.start`, `agent.prompt` with `wait`, `agent.get`/`agent.list`, `agent.explain`, `events.subscribe`) + 24-agent PTY runtime.
    - **ULTRON / HPP Fit:** Subclass `HarnessAdapter` (`core.py:534-637`) to launch ULTRON roles inside `herdr` panes. This would instantaneously give ULTRON / HPP:
      - Access to all **24 coding agents** (`gemini`, `cursor`, `amp`, `cline`, `copilot`, etc.) without writing 18 separate Python adapters,
@@ -154,13 +156,13 @@ Prioritized by impact and architectural fit:
      - Real-time `blocked` detection and instant human TUI takeover via `herdr`'s sidebar (even over SSH/Tailscale) when a role hits a trust/approval prompt.
    - **Caveat:** Because `herdr` panes expose `HERDR_ENV=1`, `HerdrAdapter` should still inject `ULTRON_AGENT_ID` so `core.py`'s `PRIME_ONLY_COMMANDS` guard remains active, and document that pane-level socket access is a softer sandbox than `codex`/`dsh` Landlock/Seatbelt.
 
-5. **Harden `.runtime/` Persistence with Dir-`fsync` + Bounded Rolling Snapshots**
+5. **`[DONE]` Harden `.runtime/` Persistence with Dir-`fsync` + Bounded Rolling Snapshots**
    - **What to borrow:** `write -> fsync -> atomic replace -> fsync parent dir` (`src/persist/io.rs:49-67`) plus a bounded rolling backup ring (`session-snapshots/`, `src/persist/writer.rs:82,118`).
    - **ULTRON / HPP Fit:** `atomic_write_json` (`core.py:478-495`) already does temp-file + `fsync` + `os.replace`, so adding parent-directory `fsync` and keeping a small rolling backup of `.runtime/sessions.json` is a ~20-line hardening win that protects live session bindings from abrupt host crashes.
 
 ### P2 — Nice-to-Have / Housekeeping
 
-6. **Close ULTRON's Documentation Drift & Modularize `core.py`**
+6. **Close ULTRON's Documentation Drift (`[DONE]`) & Modularize `core.py` (Pending)**
    - **ULTRON / HPP Fit:** Update `README.md`, `docs/ARCHITECTURE.md`, and `ultron/core/ULTRON_PRIME.md` to match the 6 implemented harnesses in `core.py:2390-2400` and `docs/HARNESSES.md:145` (currently stale at 2–3 harnesses). Over time, splitting the ~7,980-line `core.py` into a `ultron/core/` package (keeping `python3 ultron/core/core.py` as a thin entrypoint) will match `herdr`'s clean modular separation (`src/api/`, `src/detect/`, `src/persist/`, `src/worktree.rs`) without breaking zero-dependency stdlib portability.
 
 ---

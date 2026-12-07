@@ -637,7 +637,7 @@ sequenceDiagram
 4. **End Turn Immediately:** Once the doorbell message is dispatched, the sending agent calls no more tools and yields execution. The harness wakes the recipient, and will subsequently resume the sender when a return doorbell arrives.
 
 ### 7.2 Shell Doorbell (Cross-Harness)
-A harness's messaging tool reaches only its own sessions. `doorbell <agent_id> "<msg>" [--from <id>]` wakes an agent on any harness from a shell, using the harness recorded for that agent:
+A harness's messaging tool reaches only its own sessions. `doorbell <agent_id> "<msg>" [--from <id>] [--verify] [--verify-timeout N]` wakes an agent on any harness from a shell, using the harness recorded for that agent:
 
 | Target harness | Delivery |
 |---|---|
@@ -647,6 +647,8 @@ A harness's messaging tool reaches only its own sessions. `doorbell <agent_id> "
 | `pi`, `dsh`, `codex` (`QueuedTurnAdapter`) | Enqueues a JSON turn file into `.runtime/turn_workers/<sid>/queue/` and wakes a detached `core.py _drain-turn <worker_dir>` worker under an exclusive `flock` (or delegates to the host-side `core.py _watch-queues` dispatcher when invoked from an OS-sandboxed Codex shell). |
 
 `--from` prefixes `Doorbell from <id>:` so the receiver knows the sender. Roles use their native tool inside their team (where available) and the shell doorbell for cross-harness peers, parent/child leads, and `ultron-prime`. All deliveries are machine-local.
+
+Passing `--verify` (default `--verify-timeout 5.0` seconds) snapshots baseline session state before delivery and polls briefly afterward to confirm pickup, attaching a `verification` verdict (`verified`, `queued_busy`, `stalled`, `errored`, or `unverifiable`) to `--json` output and exiting non-zero (`1`) on `stalled` or `errored` (catching missing watchers in Codex sandboxes or immediate non-zero CLI exits right at wake time; on `QueuedTurnAdapter`, active turns wait up to `--verify-timeout` so early startup failures surface instead of being masked).
 
 ---
 
@@ -664,7 +666,7 @@ A harness's messaging tool reaches only its own sessions. `doorbell <agent_id> "
 | `build_spec`, `charters_block`, `role_paths`, `core_cmd`, `target_repo_summary` | Render one role's launch spec and role context |
 | `spawn`, `stop` | Launch and tear down roles directly from the CLI across all 6 adapters (`QueuedTurnAdapter` shares file-queue + `_drain-turn` lifecycle across `pi`, `dsh`, and `codex`) |
 | `probe` | Liveness per role (`QueuedTurnAdapter` checks `meta.json` exit codes/timestamps, `worker.pid`, and queue depth) |
-| `doorbell_address`, `doorbell_call`, `shell_doorbell` | Native and shell doorbells |
+| `doorbell_address`, `doorbell_call`, `shell_doorbell`, `snapshot_doorbell_state`, `verify_doorbell` | Native/shell doorbells and opt-in post-doorbell verification (`--verify`) |
 | `launches_from_cli` | `True` for all 6 implemented adapters so any Prime can spawn any harness's teams or roles |
 
 `HarnessAdapterContractTestCase` fails any adapter that leaves a member to the base class.
