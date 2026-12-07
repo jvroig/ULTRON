@@ -120,6 +120,10 @@ OPENCODE_SERVER_USER_ENV = "OPENCODE_SERVER_USERNAME"
 OPENCODE_SERVER_PASS_ENV = "OPENCODE_SERVER_PASSWORD"
 AGENTAPI_BIN_ENV = "ULTRON_AGENTAPI_BIN"
 ANTIGRAVITY_DAEMON_DIR_ENV = "ULTRON_ANTIGRAVITY_DAEMON_DIR"
+ANTIGRAVITY_BRAIN_DIR_ENV = "ULTRON_ANTIGRAVITY_BRAIN_DIR"
+DEFAULT_DOORBELL_VERIFY_TIMEOUT = 5.0
+DEFAULT_DOORBELL_POLL_INTERVAL = 0.25
+DOORBELL_VERIFY_FAIL_STATES = frozenset({"stalled", "errored"})
 CLAUDE_DOORBELL_MODEL = "haiku"
 ROLE_ID_ENV = "ULTRON_AGENT_ID"
 PRIME_ONLY_COMMANDS = frozenset({
@@ -511,8 +515,41 @@ class HarnessAdapter:
     def probe(self, agents: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
         raise NotImplementedError
 
-    def shell_doorbell(self, address: str, text: str) -> None:
+    def shell_doorbell(self, address: str, text: str) -> Any:
         raise NotImplementedError
+
+    def snapshot_doorbell_state(self, address: str, session_id: str = "") -> Dict[str, Any]:
+        """Capture baseline activity markers immediately before delivering a doorbell."""
+        return {}
+
+    def verify_doorbell(
+        self,
+        address: str,
+        baseline: Mapping[str, Any],
+        delivery: Optional[Mapping[str, Any]] = None,
+        session_id: str = "",
+        timeout: float = DEFAULT_DOORBELL_VERIFY_TIMEOUT,
+        poll_interval: float = DEFAULT_DOORBELL_POLL_INTERVAL,
+    ) -> Dict[str, Any]:
+        """Poll briefly after doorbell delivery to confirm pickup or surface stalls/errors."""
+        return {
+            "status": "unverifiable",
+            "detail": f"adapter '{self.name}' does not implement post-doorbell verification",
+            "elapsed_s": 0.0,
+            "timeout_s": float(timeout),
+        }
+
+    @staticmethod
+    def _verify_result(
+        status: str, detail: str, started: float, timeout: float
+    ) -> Dict[str, Any]:
+        """Build a standardized post-doorbell verification verdict payload."""
+        return {
+            "status": status,
+            "detail": detail,
+            "elapsed_s": round(max(0.0, time.monotonic() - started), 3),
+            "timeout_s": float(timeout),
+        }
 
     def doorbell_address(self, ctx: Mapping[str, Any]) -> str:
         raise NotImplementedError
@@ -758,6 +795,34 @@ class AntigravityAdapter(HarnessAdapter):
             }
         raise RuntimeError(f"No running Antigravity daemon found in '{daemon_dir}' (hub_*.json with a live pid).")
 
+    @staticmethod
+    def _transcript_stat(cid: str) -> Tuple[Optional[int], Optional[int]]:
+        brain_root = Path(
+            os.environ.get(ANTIGRAVITY_BRAIN_DIR_ENV, "").strip()
+            or Path.home() / ".gemini" / "antigravity" / "brain"
+        )
+        tx = brain_root / cid / ".system_generated" / "logs" / "transcript.jsonl"
+        try:
+            st = tx.stat()
+            return st.st_size, st.st_mtime_ns
+        except OSError:
+            return None, None
+
+    def _conversation_metadata(self, cid: str) -> Optional[Dict[str, Any]]:
+        env = {**os.environ, **self.live_daemon_env()}
+        res = subprocess.run(
+            [self.agentapi_bin(), "get-conversation-metadata", cid],
+            capture_output=True, text=True, timeout=30, env=env, stdin=subprocess.DEVNULL,
+        )
+        if res.returncode != 0:
+            return None
+        try:
+            data = json.loads(res.stdout)
+            meta = data.get("response", {}).get("conversationMetadata")
+            return meta if isinstance(meta, dict) else None
+        except Exception:
+            return None
+
     def shell_doorbell(self, address: str, text: str) -> None:
         env = {**os.environ, **self.live_daemon_env()}
         res = subprocess.run(
@@ -766,6 +831,67 @@ class AntigravityAdapter(HarnessAdapter):
         )
         if res.returncode != 0:
             raise RuntimeError(f"agentapi send-message failed (exit {res.returncode}): {(res.stderr or res.stdout).strip()}")
+
+    def snapshot_doorbell_state(self, address: str, session_id: str = "") -> Dict[str, Any]:
+        cid = address or session_id
+        meta = self._conversation_metadata(cid) if cid else None
+        tx_size, tx_mtime_ns = self._transcript_stat(cid) if cid else (None, None)
+        return {
+            "meta_sig": json.dumps(meta, sort_keys=True) if meta is not None else None,
+            "tx_size": tx_size,
+            "tx_mtime_ns": tx_mtime_ns,
+        }
+
+    def verify_doorbell(
+        self,
+        address: str,
+        baseline: Mapping[str, Any],
+        delivery: Optional[Mapping[str, Any]] = None,
+        session_id: str = "",
+        timeout: float = DEFAULT_DOORBELL_VERIFY_TIMEOUT,
+        poll_interval: float = DEFAULT_DOORBELL_POLL_INTERVAL,
+    ) -> Dict[str, Any]:
+        cid = address or session_id
+        started = time.monotonic()
+        deadline = started + timeout
+        base_tx_size = baseline.get("tx_size")
+        base_tx_mtime = baseline.get("tx_mtime_ns")
+        base_sig = baseline.get("meta_sig")
+        while True:
+            tx_size, tx_mtime_ns = self._transcript_stat(cid)
+            if tx_size is not None and (
+                base_tx_size is None or tx_size > base_tx_size or tx_mtime_ns != base_tx_mtime
+            ):
+                return self._verify_result("verified", "antigravity transcript updated", started, timeout)
+
+            meta = self._conversation_metadata(cid)
+            if meta is None:
+                return self._verify_result(
+                    "errored", f"conversation {cid} not reachable during verification", started, timeout
+                )
+            for key in ("status", "runState", "state"):
+                raw_val = meta.get(key)
+                if raw_val is not None:
+                    lowered = str(raw_val).strip().lower()
+                    if any(tok in lowered for tok in ("running", "active", "working", "in_progress")):
+                        return self._verify_result(
+                            "verified", f"antigravity conversation state={raw_val}", started, timeout
+                        )
+            if base_sig is not None and json.dumps(meta, sort_keys=True) != base_sig:
+                return self._verify_result(
+                    "verified", "antigravity conversation metadata updated", started, timeout
+                )
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(poll_interval, remaining))
+        return self._verify_result(
+            "stalled",
+            f"no antigravity metadata or transcript activity observed within {timeout:.1f}s",
+            started,
+            timeout,
+        )
 
     def core_cmd(self, core: "UltronCore") -> str:
         return "python3 ultron/core/core.py"
@@ -949,6 +1075,70 @@ class ClaudeCodeAdapter(HarnessAdapter):
         if res.returncode != 0:
             raise RuntimeError(f"'claude agents --json' failed: {(res.stderr or res.stdout).strip()}")
         return [s for s in json.loads(res.stdout) if s.get("pid")]
+
+    def _find_session(self, address: str, session_id: str) -> Optional[Dict[str, Any]]:
+        live = self.live_sessions()
+        sid = str(session_id or "").strip()
+        for s in live:
+            if sid and (s.get("id") == sid or str(s.get("sessionId", "")).startswith(sid)):
+                return s
+            if address and s.get("name") == address:
+                return s
+        return None
+
+    def snapshot_doorbell_state(self, address: str, session_id: str = "") -> Dict[str, Any]:
+        try:
+            match = self._find_session(address, session_id)
+        except RuntimeError:
+            return {"status": "", "snapshot_sig": None}
+        if not match:
+            return {"status": "", "snapshot_sig": None}
+        return {
+            "status": str(match.get("status", "")).strip().lower(),
+            "snapshot_sig": json.dumps(match, sort_keys=True),
+        }
+
+    def verify_doorbell(
+        self,
+        address: str,
+        baseline: Mapping[str, Any],
+        delivery: Optional[Mapping[str, Any]] = None,
+        session_id: str = "",
+        timeout: float = DEFAULT_DOORBELL_VERIFY_TIMEOUT,
+        poll_interval: float = DEFAULT_DOORBELL_POLL_INTERVAL,
+    ) -> Dict[str, Any]:
+        started = time.monotonic()
+        deadline = started + timeout
+        last_status = str(baseline.get("status") or "")
+        base_sig = baseline.get("snapshot_sig")
+        while True:
+            try:
+                match = self._find_session(address, session_id)
+            except RuntimeError as exc:
+                return self._verify_result("errored", str(exc), started, timeout)
+            if match is None:
+                return self._verify_result(
+                    "errored", f"claude session '{session_id or address}' is not running", started, timeout
+                )
+            st = str(match.get("status", "")).strip().lower()
+            last_status = st
+            if st in {"working", "busy", "running", "thinking", "active"} or (
+                baseline.get("status") and st != baseline["status"] and st not in {"", "idle"}
+            ):
+                return self._verify_result("verified", f"claude session status={st}", started, timeout)
+            if base_sig is not None and json.dumps(match, sort_keys=True) != base_sig:
+                return self._verify_result("verified", "claude session state updated", started, timeout)
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(poll_interval, remaining))
+        return self._verify_result(
+            "stalled",
+            f"claude session '{session_id or address}' stayed '{last_status or 'idle'}' with no activity within {timeout:.1f}s",
+            started,
+            timeout,
+        )
 
     def probe(self, agents: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
         live = self.live_sessions()
@@ -1466,6 +1656,90 @@ class OpenCodeAdapter(HarnessAdapter):
             timeout=30,
         )
 
+    @staticmethod
+    def _extract_session_updated(meta: Any) -> Any:
+        if not isinstance(meta, dict):
+            return None
+        t = meta.get("time")
+        if isinstance(t, dict) and t.get("updated") is not None:
+            return t.get("updated")
+        return meta.get("updated")
+
+    def snapshot_doorbell_state(self, address: str, session_id: str = "") -> Dict[str, Any]:
+        self.check_health()
+        directory = ""
+        updated = None
+        message_count: Optional[int] = None
+        try:
+            _, meta = self._request("GET", f"/session/{address}", timeout=10)
+            if isinstance(meta, dict):
+                directory = str(meta.get("directory") or "")
+                updated = self._extract_session_updated(meta)
+        except RuntimeError:
+            pass
+        query = {"directory": directory} if directory else None
+        try:
+            _, msgs = self._request("GET", f"/session/{address}/message", query=query, timeout=10)
+            if isinstance(msgs, list):
+                message_count = len(msgs)
+        except RuntimeError:
+            pass
+        return {"directory": directory, "updated": updated, "message_count": message_count}
+
+    def verify_doorbell(
+        self,
+        address: str,
+        baseline: Mapping[str, Any],
+        delivery: Optional[Mapping[str, Any]] = None,
+        session_id: str = "",
+        timeout: float = DEFAULT_DOORBELL_VERIFY_TIMEOUT,
+        poll_interval: float = DEFAULT_DOORBELL_POLL_INTERVAL,
+    ) -> Dict[str, Any]:
+        started = time.monotonic()
+        deadline = started + timeout
+        directory = str(baseline.get("directory") or "")
+        base_updated = baseline.get("updated")
+        base_count = baseline.get("message_count")
+        query = {"directory": directory} if directory else None
+
+        while True:
+            try:
+                _, st_map = self._request("GET", "/session/status", query=query, timeout=10)
+            except RuntimeError as exc:
+                return self._verify_result("errored", str(exc), started, timeout)
+            if isinstance(st_map, dict) and address in st_map:
+                raw_st = st_map[address]
+                st = str(raw_st.get("type", raw_st) if isinstance(raw_st, dict) else raw_st).strip().lower()
+                if st in {"busy", "running", "working"}:
+                    return self._verify_result("verified", f"opencode session status={st}", started, timeout)
+                if st in {"retry", "error", "failed"}:
+                    return self._verify_result("errored", f"opencode session status={st}", started, timeout)
+
+            try:
+                _, meta = self._request("GET", f"/session/{address}", timeout=10)
+                if base_updated is not None and self._extract_session_updated(meta) != base_updated:
+                    return self._verify_result("verified", "opencode session updated timestamp advanced", started, timeout)
+            except RuntimeError as exc:
+                return self._verify_result("errored", str(exc), started, timeout)
+
+            if base_count is not None:
+                try:
+                    _, msgs = self._request("GET", f"/session/{address}/message", query=query, timeout=10)
+                    if isinstance(msgs, list) and len(msgs) > int(base_count):
+                        return self._verify_result(
+                            "verified", f"opencode session messages increased ({base_count} -> {len(msgs)})", started, timeout
+                        )
+                except RuntimeError as exc:
+                    return self._verify_result("errored", str(exc), started, timeout)
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(poll_interval, remaining))
+        return self._verify_result(
+            "stalled", f"opencode session stayed idle with no activity within {timeout:.1f}s", started, timeout
+        )
+
     def core_cmd(self, core: "UltronCore") -> str:
         return f'python3 "{core.repo_root / "ultron" / "core" / "core.py"}"'
 
@@ -1649,6 +1923,8 @@ def drain_turn_worker(worker_dir: Path) -> int:
                         )
                     if not meta.get("last_exit_code"):
                         meta["last_exit_code"] = 1
+                    meta["active_turn_item"] = None
+                    meta["last_completed_item"] = item_path.name
                     meta["last_finished_at"] = now_iso()
                     if meta_path.is_file():
                         _atomic_write_json(meta_path, meta)
@@ -1666,6 +1942,11 @@ def drain_turn_worker(worker_dir: Path) -> int:
                 and k not in ("CLAUDE_CODE_SESSION_ID", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", ROLE_ID_ENV)
             }
             env.update(meta.get("env_overrides") or {})
+
+            meta["active_turn_item"] = item_path.name
+            meta["active_turn_started_at"] = now_iso()
+            if meta_path.is_file():
+                _atomic_write_json(meta_path, meta)
 
             with open(log_path, "a", encoding="utf-8") as logf:
                 logf.write(f"[{now_iso()}] RUN ({'boot' if is_boot else 'resume'}): {cmd[:-1]} <prompt:{len(prompt)}c>\n")
@@ -1698,6 +1979,8 @@ def drain_turn_worker(worker_dir: Path) -> int:
                 meta["boot_done"] = True
             if ext_id:
                 meta["external_session_id"] = ext_id
+            meta["active_turn_item"] = None
+            meta["last_completed_item"] = item_path.name
             meta["last_exit_code"] = rc
             meta["last_finished_at"] = now_iso()
             if meta_path.is_file():
@@ -2077,6 +2360,8 @@ class QueuedTurnAdapter(HarnessAdapter):
                 "meta_error": None,
                 "last_exit_code": None,
                 "last_finished_at": None,
+                "active_turn_item": None,
+                "last_completed_item": None,
                 "queue_depth": queue_depth,
                 "working": working,
             }
@@ -2091,6 +2376,8 @@ class QueuedTurnAdapter(HarnessAdapter):
                 "meta_error": str(exc),
                 "last_exit_code": None,
                 "last_finished_at": None,
+                "active_turn_item": None,
+                "last_completed_item": None,
                 "queue_depth": queue_depth,
                 "working": working,
             }
@@ -2100,6 +2387,8 @@ class QueuedTurnAdapter(HarnessAdapter):
             "meta_error": None,
             "last_exit_code": meta.get("last_exit_code"),
             "last_finished_at": meta.get("last_finished_at"),
+            "active_turn_item": meta.get("active_turn_item"),
+            "last_completed_item": meta.get("last_completed_item"),
             "queue_depth": queue_depth,
             "working": working,
         }
@@ -2135,16 +2424,88 @@ class QueuedTurnAdapter(HarnessAdapter):
                 results[aid] = {"state": "alive", "detail": detail}
         return {"harness": self.name, "agents": results, "next_steps": []}
 
-    def shell_doorbell(self, address: str, text: str) -> None:
+    def shell_doorbell(self, address: str, text: str) -> Dict[str, str]:
         worker_dir = self._worker_dir(address)
         if not (worker_dir / "meta.json").is_file():
             raise RuntimeError(
                 f"{self.name} session '{address}' not found in '{worker_dir.parent}'. "
                 f"The role may have been stopped."
             )
-        self._enqueue_prompt(worker_dir, text)
+        dest = self._enqueue_prompt(worker_dir, text)
         if not os.environ.get("CODEX_SANDBOX"):
             self._spawn_worker(worker_dir)
+        return {"queue_item": dest.name}
+
+    def snapshot_doorbell_state(self, address: str, session_id: str = "") -> Dict[str, Any]:
+        info = self._inspect_worker(address)
+        return {
+            "last_finished_at": info["last_finished_at"],
+            "last_completed_item": info["last_completed_item"],
+        }
+
+    def verify_doorbell(
+        self,
+        address: str,
+        baseline: Mapping[str, Any],
+        delivery: Optional[Mapping[str, Any]] = None,
+        session_id: str = "",
+        timeout: float = DEFAULT_DOORBELL_VERIFY_TIMEOUT,
+        poll_interval: float = DEFAULT_DOORBELL_POLL_INTERVAL,
+    ) -> Dict[str, Any]:
+        started = time.monotonic()
+        deadline = started + timeout
+        queue_item = str((delivery or {}).get("queue_item") or "")
+        worker_dir = self._worker_dir(address)
+        item_path = (worker_dir / "queue" / queue_item) if queue_item else None
+        last_info: Dict[str, Any] = {}
+
+        while True:
+            info = self._inspect_worker(address)
+            last_info = info
+            if info["meta_missing"]:
+                return self._verify_result("errored", f"turn worker state not found for {address}", started, timeout)
+            if info["meta_error"] is not None:
+                return self._verify_result("errored", f"corrupt meta.json: {info['meta_error']}", started, timeout)
+
+            if queue_item and item_path is not None:
+                if info["last_completed_item"] == queue_item or not item_path.exists():
+                    rc = info["last_exit_code"]
+                    if rc is not None and rc != 0:
+                        return self._verify_result("errored", f"turn exited with code {rc}", started, timeout)
+                    return self._verify_result("verified", "turn completed cleanly (exit 0)", started, timeout)
+            else:
+                if info["last_finished_at"] != baseline.get("last_finished_at"):
+                    rc = info["last_exit_code"]
+                    if rc is not None and rc != 0:
+                        return self._verify_result("errored", f"turn exited with code {rc}", started, timeout)
+                    return self._verify_result("verified", "turn completed cleanly", started, timeout)
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(poll_interval, remaining))
+
+        if last_info.get("working"):
+            if (not queue_item) or last_info.get("active_turn_item") == queue_item:
+                return self._verify_result(
+                    "verified",
+                    f"worker actively executing queued turn ({queue_item or 'active'})",
+                    started,
+                    timeout,
+                )
+            prior = last_info.get("active_turn_item") or "active"
+            return self._verify_result(
+                "queued_busy",
+                f"worker pid alive on prior turn ({prior}); doorbell queued ({queue_item})",
+                started,
+                timeout,
+            )
+        return self._verify_result(
+            "stalled",
+            f"queued turn '{queue_item or address}' unclaimed after {timeout:.1f}s (worker inactive)",
+            started,
+            timeout,
+        )
 
 
 class PiAdapter(QueuedTurnAdapter):
@@ -5623,7 +5984,17 @@ class UltronCore:
             a_res["campaign"] = t_obj.get("campaign", "off") if t_obj else "off"
         return merged
 
-    def doorbell(self, target_id: str, message: str, sender: str = "") -> Dict[str, Any]:
+    def doorbell(
+        self,
+        target_id: str,
+        message: str,
+        sender: str = "",
+        verify: bool = False,
+        verify_timeout: float = DEFAULT_DOORBELL_VERIFY_TIMEOUT,
+        poll_interval: float = DEFAULT_DOORBELL_POLL_INTERVAL,
+    ) -> Dict[str, Any]:
+        if verify and (verify_timeout <= 0 or poll_interval <= 0):
+            raise ValueError("--verify-timeout and poll_interval must be positive numbers.")
         target = self.get_agent(target_id)
         if not target:
             raise ValueError(f"Agent '{target_id}' is not registered.")
@@ -5634,10 +6005,36 @@ class UltronCore:
         name = target["harness"] or self.get_prime_harness()
         if not name:
             raise ValueError(f"No harness recorded for '{target['agent_id']}'.")
+        with self._lock(exclusive=False):
+            sessions = self._read_sessions_unlocked()
+        session_id = str(
+            sessions.get("agents", {}).get(target["agent_id"], {}).get("session_id")
+            or target["conversation_id"]
+        )
         text = f"Doorbell from {normalize_agent_id(sender)}: {message}" if sender else message
         with _with_runtime_dir(self.runtime_dir):
-            harness_adapter(name).shell_doorbell(target["conversation_id"], text)
-        return {"agent_id": target["agent_id"], "harness": name, "address": target["conversation_id"]}
+            adapter = harness_adapter(name)
+            baseline = (
+                adapter.snapshot_doorbell_state(target["conversation_id"], session_id=session_id)
+                if verify
+                else {}
+            )
+            delivery = adapter.shell_doorbell(target["conversation_id"], text)
+            res: Dict[str, Any] = {
+                "agent_id": target["agent_id"],
+                "harness": name,
+                "address": target["conversation_id"],
+            }
+            if verify:
+                res["verification"] = adapter.verify_doorbell(
+                    target["conversation_id"],
+                    baseline,
+                    delivery=delivery if isinstance(delivery, Mapping) else None,
+                    session_id=session_id,
+                    timeout=verify_timeout,
+                    poll_interval=poll_interval,
+                )
+        return res
 
     def get_prime_harness(self) -> str:
         with self._lock(exclusive=False):
@@ -7721,7 +8118,7 @@ Invoke as: `python3 ultron/core/core.py <command> [args]`
 ## 4. Discovery & Reactive Doorbell (Always Doorbell After Posting)
   python3 ultron/core/core.py directory [--team <slug>] [--owns <topic>]
   python3 ultron/core/core.py whois <agent_id> --id-only
-  python3 ultron/core/core.py doorbell <agent_id> "Doorbell: Posted on Thread <thread_id> ..." --from <team>/<role>
+  python3 ultron/core/core.py doorbell <agent_id> "Doorbell: Posted on Thread <thread_id> ..." --from <team>/<role> [--verify] [--verify-timeout N]
 
 ## 5. Diagnostics & Prime Lifecycle Flags
   python3 ultron/core/core.py liveness [team] [--explain] [--json]
@@ -7960,6 +8357,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_db.add_argument("--target", "--to", dest="target_opt", default=None, help="Alias for positional agent_id")
     p_db.add_argument("--message", "--content", "--body", "-m", dest="message_opt", default=None, help="Alias for positional message")
     p_db.add_argument("--from", "--as", "--author", dest="sender", default="", help="Your agent id, prefixed to the message")
+    p_db.add_argument(
+        "--verify",
+        action="store_true",
+        help="Poll briefly after delivery to verify target pickup or surface stalls/errors",
+    )
+    p_db.add_argument(
+        "--verify-timeout",
+        type=float,
+        default=DEFAULT_DOORBELL_VERIFY_TIMEOUT,
+        help=f"Seconds to wait for pickup verification (default: {DEFAULT_DOORBELL_VERIFY_TIMEOUT})",
+    )
 
     p_str = add_cmd(
         "set-target-repo",
@@ -8714,11 +9122,25 @@ def main(argv: Optional[List[str]] = None) -> int:
                 raise ValueError(
                     "doorbell requires <agent_id> and <message> (positional or via --target/--message)."
                 )
-            res = core.doorbell(target_id, msg_text, sender=args.sender)
+            res = core.doorbell(
+                target_id,
+                msg_text,
+                sender=args.sender,
+                verify=args.verify,
+                verify_timeout=args.verify_timeout,
+            )
             if args.json:
                 print(json.dumps(res, indent=2, sort_keys=True))
+            elif args.verify:
+                ver = res.get("verification", {})
+                print(
+                    f"[ULTRON] Doorbell delivered to {res['agent_id']} on {res['harness']} "
+                    f"[verify={ver.get('status', 'unknown')}: {ver.get('detail', '')}]."
+                )
             else:
                 print(f"[ULTRON] Doorbell delivered to {res['agent_id']} on {res['harness']}.")
+            if args.verify and res.get("verification", {}).get("status") in DOORBELL_VERIFY_FAIL_STATES:
+                return 1
 
         elif cmd == "set-target-repo":
             if not args.clear and not (args.target_repo or "").strip():
