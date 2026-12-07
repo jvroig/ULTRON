@@ -24,8 +24,14 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
 from ultron.core.core import (  # noqa: E402
+    ANTIGRAVITY_BRAIN_DIR_ENV,
+    AntigravityAdapter,
     BG_SESSION_ID_RE,
+    ClaudeCodeAdapter,
+    HarnessAdapter,
+    OpenCodeAdapter,
     PRIME_ID,
+    QueuedTurnAdapter,
     ROLE_CONTEXT_FILENAME,
     ROLE_CONTEXT_IMPORT,
     ROLE_ID_ENV,
@@ -4917,6 +4923,326 @@ class ModelPreferencesTestCase(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         for token in ("model-prefs", "set-model-pref", "remove-model-pref", "add-provider", "remove-provider", "--provider"):
             self.assertIn(token, res.stdout)
+
+
+class DoorbellVerificationTestCase(unittest.TestCase):
+    """Verify opt-in post-doorbell activity verification across all harness adapters."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name).resolve()
+        (self.root / "ultron" / "core" / "threads").mkdir(parents=True)
+        (self.root / "ultron" / "hive").mkdir(parents=True)
+        shutil.copytree(
+            REPO_ROOT / "ultron" / "core" / "templates",
+            self.root / "ultron" / "core" / "templates",
+        )
+        shutil.copy2(
+            REPO_ROOT / "ultron" / "core" / ".gitignore",
+            self.root / "ultron" / "core" / ".gitignore",
+        )
+        self.core = UltronCore(repo_root=self.root)
+        self.core.register_prime("prime-cid", harness="antigravity")
+
+    def _run_main(self, argv: list[str], env_extra: dict[str, str] | None = None) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        env = {"ULTRON_REPO_ROOT": str(self.root), **(env_extra or {})}
+        with mock.patch.dict(os.environ, env):
+            with redirect_stdout(out), redirect_stderr(err):
+                rc = ultron_main(["--root", str(self.root), *argv])
+        return rc, out.getvalue(), err.getvalue()
+
+    def _setup_active_role(self, harness: str, sid: str, address: str | None = None) -> str:
+        slug = f"team-{harness.replace('-', '')}"
+        self.core.create_team(slug=slug, name=slug.upper(), mission="Verify doorbell")
+        self.core.activate_team(
+            slug,
+            {"lead": address or sid},
+            harness=harness,
+            session_ids={"lead": sid},
+        )
+        return f"{slug}/lead"
+
+    def test_base_adapter_and_default_non_verify_contract(self) -> None:
+        base = HarnessAdapter()
+        base.name = "custom"
+        self.assertEqual(base.snapshot_doorbell_state("addr-1"), {})
+        ver = base.verify_doorbell("addr-1", {}, timeout=1.0)
+        self.assertEqual(ver["status"], "unverifiable")
+        self.assertIn("does not implement", ver["detail"])
+
+        aid = self._setup_active_role("opencode", "ses_noop")
+        with mock.patch.object(OpenCodeAdapter, "shell_doorbell", return_value=None):
+            res = self.core.doorbell(aid, "Wake without verify", sender="ultron-prime")
+        self.assertNotIn("verification", res)
+
+        # Invalid timeout fails loud
+        with self.assertRaisesRegex(ValueError, "positive"):
+            self.core.doorbell(aid, "Bad timeout", verify=True, verify_timeout=0)
+        rc, _, err = self._run_main(["doorbell", aid, "Bad timeout", "--verify", "--verify-timeout", "-1"])
+        self.assertEqual(rc, 1)
+        self.assertIn("positive", err)
+
+    def test_queued_turn_verify_verified_and_errored_via_cli(self) -> None:
+        aid = self._setup_active_role("pi", "pi-team-lead-01")
+        worker_dir = self.core.runtime_dir / "turn_workers" / "pi-team-lead-01"
+        worker_dir.mkdir(parents=True, exist_ok=True)
+        exit_script = self.root / "stub_pi.py"
+        exit_script.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "rc = int(os.environ.get('STUB_EXIT_CODE', '0'))\n"
+            "if rc == 0:\n"
+            "    print(json.dumps({'session_id': 'ext-pi-1'}), flush=True)\n"
+            "sys.exit(rc)\n",
+            encoding="utf-8",
+        )
+        exit_script.chmod(0o755)
+        (worker_dir / "meta.json").write_text(
+            json.dumps({
+                "cwd": str(self.root),
+                "boot_cmd": [sys.executable, str(exit_script)],
+                "resume_cmd": [sys.executable, str(exit_script)],
+                "boot_done": True,
+                "needs_external_session_id": False,
+                "external_session_id": "",
+                "session_id_keys": ["session_id"],
+                "env_overrides": {},
+            }),
+            encoding="utf-8",
+        )
+
+        # 1. Clean turn completion -> verified, CLI exit 0
+        rc, out, err = self._run_main(
+            ["--json", "doorbell", aid, "Run turn OK", "--from", "ultron-prime", "--verify", "--verify-timeout", "5"],
+            env_extra={"STUB_EXIT_CODE": "0"},
+        )
+        self.assertEqual(rc, 0, err)
+        payload = json.loads(out)
+        self.assertEqual(payload["verification"]["status"], "verified")
+
+        # 2. Non-zero exit turn -> errored, CLI exit 1 with JSON payload intact
+        rc, out, err = self._run_main(
+            ["--json", "doorbell", aid, "Run turn fail", "--from", "ultron-prime", "--verify", "--verify-timeout", "5"],
+            env_extra={"STUB_EXIT_CODE": "2"},
+        )
+        self.assertEqual(rc, 1, err)
+        payload = json.loads(out)
+        self.assertEqual(payload["verification"]["status"], "errored")
+        self.assertIn("code 2", payload["verification"]["detail"])
+
+    def test_queued_turn_verify_queued_busy_and_stalled(self) -> None:
+        aid = self._setup_active_role("codex", "codex-team-lead-01")
+        worker_dir = self.core.runtime_dir / "turn_workers" / "codex-team-lead-01"
+        worker_dir.mkdir(parents=True, exist_ok=True)
+        (worker_dir / "meta.json").write_text(
+            json.dumps({
+                "cwd": str(self.root),
+                "boot_cmd": ["/bin/echo"],
+                "resume_cmd": ["/bin/echo"],
+                "boot_done": True,
+                "needs_external_session_id": False,
+                "external_session_id": "",
+                "session_id_keys": [],
+                "active_turn_item": "0001-prior.json",
+                "env_overrides": {},
+            }),
+            encoding="utf-8",
+        )
+        # Simulate another live process holding worker.pid while new doorbell queues behind it
+        (worker_dir / "worker.pid").write_text(f"{os.getpid()}\n", encoding="utf-8")
+        with mock.patch("ultron.core.core.QueuedTurnAdapter._spawn_worker"):
+            rc, out, err = self._run_main(
+                ["--json", "doorbell", aid, "Queued behind active", "--verify", "--verify-timeout", "0.15"],
+            )
+        self.assertEqual(rc, 0, err)
+        payload = json.loads(out)
+        self.assertEqual(payload["verification"]["status"], "queued_busy")
+
+        # Simulate active worker picking up THIS queued turn and running longer than timeout -> verified
+        target_q = worker_dir / "queue" / "target-item.json"
+        target_q.parent.mkdir(parents=True, exist_ok=True)
+        target_q.write_text('{"prompt": "Active long turn"}\n', encoding="utf-8")
+        with (
+            mock.patch.object(
+                QueuedTurnAdapter,
+                "_inspect_worker",
+                return_value={
+                    "worker_dir": worker_dir,
+                    "meta_missing": False,
+                    "meta_error": None,
+                    "last_exit_code": None,
+                    "last_finished_at": None,
+                    "active_turn_item": "target-item.json",
+                    "last_completed_item": None,
+                    "queue_depth": 1,
+                    "working": True,
+                },
+            ),
+            mock.patch.object(QueuedTurnAdapter, "shell_doorbell", return_value={"queue_item": "target-item.json"}),
+        ):
+            res = self.core.doorbell(aid, "Active long turn", verify=True, verify_timeout=0.1, poll_interval=0.04)
+        self.assertEqual(res["verification"]["status"], "verified")
+        self.assertIn("actively executing", res["verification"]["detail"])
+
+        # Simulate dead/missing watcher in CODEX_SANDBOX -> stalled, CLI exit 1
+        (worker_dir / "worker.pid").unlink()
+        rc, out, err = self._run_main(
+            ["doorbell", aid, "Watcher dead", "--verify", "--verify-timeout", "0.15"],
+            env_extra={"CODEX_SANDBOX": "seatbelt"},
+        )
+        self.assertEqual(rc, 1, err)
+        self.assertIn("verify=stalled", out)
+
+    def test_opencode_verify_states(self) -> None:
+        aid = self._setup_active_role("opencode", "ses_oc_1")
+
+        # 1. Busy transition -> verified
+        def req_busy(method: str, path: str, query=None, body=None, timeout=30):
+            if path == "/session/ses_oc_1":
+                return 200, {"directory": "/tmp/app", "time": {"updated": 100}}
+            if path == "/session/ses_oc_1/message":
+                return 200, [{"id": "m1"}]
+            if path == "/session/status":
+                return 200, {"ses_oc_1": {"type": "busy"}}
+            if path == "/session/ses_oc_1/prompt_async":
+                return 204, None
+            raise AssertionError(f"Unexpected request {method} {path}")
+
+        with (
+            mock.patch.object(OpenCodeAdapter, "check_health", return_value={"healthy": True}),
+            mock.patch.object(OpenCodeAdapter, "_request", side_effect=req_busy),
+        ):
+            res = self.core.doorbell(aid, "Wake OC", verify=True, verify_timeout=0.3, poll_interval=0.05)
+        self.assertEqual(res["verification"]["status"], "verified")
+
+        # 2. Retry status -> errored
+        def req_retry(method: str, path: str, query=None, body=None, timeout=30):
+            if path == "/session/status":
+                return 200, {"ses_oc_1": {"type": "retry"}}
+            if path == "/session/ses_oc_1":
+                return 200, {"directory": "/tmp/app", "time": {"updated": 100}}
+            if path == "/session/ses_oc_1/message":
+                return 200, [{"id": "m1"}]
+            return 204, None
+
+        with (
+            mock.patch.object(OpenCodeAdapter, "check_health", return_value={"healthy": True}),
+            mock.patch.object(OpenCodeAdapter, "_request", side_effect=req_retry),
+        ):
+            res = self.core.doorbell(aid, "Retry OC", verify=True, verify_timeout=0.3, poll_interval=0.05)
+        self.assertEqual(res["verification"]["status"], "errored")
+
+        # 3. Stays idle unchanged -> stalled
+        def req_idle(method: str, path: str, query=None, body=None, timeout=30):
+            if path == "/session/status":
+                return 200, {"ses_oc_1": {"type": "idle"}}
+            if path == "/session/ses_oc_1":
+                return 200, {"directory": "/tmp/app", "time": {"updated": 100}}
+            if path == "/session/ses_oc_1/message":
+                return 200, [{"id": "m1"}]
+            return 204, None
+
+        with (
+            mock.patch.object(OpenCodeAdapter, "check_health", return_value={"healthy": True}),
+            mock.patch.object(OpenCodeAdapter, "_request", side_effect=req_idle),
+        ):
+            res = self.core.doorbell(aid, "Stall OC", verify=True, verify_timeout=0.15, poll_interval=0.04)
+        self.assertEqual(res["verification"]["status"], "stalled")
+
+    def test_antigravity_verify_states(self) -> None:
+        cid = "ag-conv-123"
+        aid = self._setup_active_role("antigravity", cid)
+        brain_dir = self.root / "ag_brain"
+        tx_path = brain_dir / cid / ".system_generated" / "logs" / "transcript.jsonl"
+        tx_path.parent.mkdir(parents=True, exist_ok=True)
+        tx_path.write_text('{"step": 1}\n', encoding="utf-8")
+
+        def send_and_grow(address: str, text: str) -> None:
+            with open(tx_path, "a", encoding="utf-8") as fh:
+                fh.write('{"step": 2}\n')
+
+        with (
+            mock.patch.dict(os.environ, {ANTIGRAVITY_BRAIN_DIR_ENV: str(brain_dir)}),
+            mock.patch.object(AntigravityAdapter, "_conversation_metadata", return_value={"status": "IDLE"}),
+            mock.patch.object(AntigravityAdapter, "shell_doorbell", side_effect=send_and_grow),
+        ):
+            res = self.core.doorbell(aid, "Wake AG tx", verify=True, verify_timeout=0.2, poll_interval=0.05)
+        self.assertEqual(res["verification"]["status"], "verified")
+
+        # Running state in metadata without transcript growth -> verified
+        with (
+            mock.patch.dict(os.environ, {ANTIGRAVITY_BRAIN_DIR_ENV: str(brain_dir)}),
+            mock.patch.object(
+                AntigravityAdapter,
+                "_conversation_metadata",
+                side_effect=[{"status": "IDLE"}, {"status": "RUNNING"}],
+            ),
+            mock.patch.object(AntigravityAdapter, "shell_doorbell", return_value=None),
+        ):
+            res = self.core.doorbell(aid, "Wake AG meta", verify=True, verify_timeout=0.2, poll_interval=0.05)
+        self.assertEqual(res["verification"]["status"], "verified")
+
+        # Unreachable conversation -> errored
+        with (
+            mock.patch.dict(os.environ, {ANTIGRAVITY_BRAIN_DIR_ENV: str(brain_dir)}),
+            mock.patch.object(AntigravityAdapter, "_conversation_metadata", side_effect=[{"status": "IDLE"}, None]),
+            mock.patch.object(AntigravityAdapter, "shell_doorbell", return_value=None),
+        ):
+            res = self.core.doorbell(aid, "Missing AG", verify=True, verify_timeout=0.2, poll_interval=0.05)
+        self.assertEqual(res["verification"]["status"], "errored")
+
+        # Unchanged idle -> stalled
+        with (
+            mock.patch.dict(os.environ, {ANTIGRAVITY_BRAIN_DIR_ENV: str(brain_dir)}),
+            mock.patch.object(AntigravityAdapter, "_conversation_metadata", return_value={"status": "IDLE"}),
+            mock.patch.object(AntigravityAdapter, "shell_doorbell", return_value=None),
+        ):
+            res = self.core.doorbell(aid, "Stall AG", verify=True, verify_timeout=0.15, poll_interval=0.04)
+        self.assertEqual(res["verification"]["status"], "stalled")
+
+    def test_claude_code_verify_states(self) -> None:
+        aid = self._setup_active_role("claude-code", "cc-sess-uuid", address="ultron--teamclaudecode--lead")
+
+        # 1. Transitions idle -> working -> verified
+        with (
+            mock.patch.object(
+                ClaudeCodeAdapter,
+                "live_sessions",
+                side_effect=[
+                    [{"id": "cc-sess-uuid", "pid": 1234, "status": "idle"}],
+                    [{"id": "cc-sess-uuid", "pid": 1234, "status": "working"}],
+                ],
+            ),
+            mock.patch.object(ClaudeCodeAdapter, "shell_doorbell", return_value=None),
+        ):
+            res = self.core.doorbell(aid, "Wake CC", verify=True, verify_timeout=0.2, poll_interval=0.05)
+        self.assertEqual(res["verification"]["status"], "verified")
+
+        # 2. Session missing after doorbell -> errored
+        with (
+            mock.patch.object(
+                ClaudeCodeAdapter,
+                "live_sessions",
+                side_effect=[[{"id": "cc-sess-uuid", "pid": 1234, "status": "idle"}], []],
+            ),
+            mock.patch.object(ClaudeCodeAdapter, "shell_doorbell", return_value=None),
+        ):
+            res = self.core.doorbell(aid, "Missing CC", verify=True, verify_timeout=0.2, poll_interval=0.05)
+        self.assertEqual(res["verification"]["status"], "errored")
+
+        # 3. Stays idle unchanged -> stalled
+        with (
+            mock.patch.object(
+                ClaudeCodeAdapter,
+                "live_sessions",
+                return_value=[{"id": "cc-sess-uuid", "pid": 1234, "status": "idle"}],
+            ),
+            mock.patch.object(ClaudeCodeAdapter, "shell_doorbell", return_value=None),
+        ):
+            res = self.core.doorbell(aid, "Stall CC", verify=True, verify_timeout=0.15, poll_interval=0.04)
+        self.assertEqual(res["verification"]["status"], "stalled")
 
 
 if __name__ == "__main__":
