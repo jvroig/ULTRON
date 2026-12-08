@@ -1070,10 +1070,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 )
 
         elif cmd == "ui":
-            try:
-                from ultron.core.web import serve as web_serve
-            except ImportError:
-                from web import serve as web_serve  # type: ignore[no-redef]
+            from .web import serve as web_serve
+
             return web_serve(
                 core,
                 host=args.host,

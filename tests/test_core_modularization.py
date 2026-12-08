@@ -110,7 +110,8 @@ class CoreModularizationTestCase(unittest.TestCase):
         py_files = sorted(CORE_DIR.rglob("*.py"))
         mod_map: dict[str, Path] = {}
         for p in py_files:
-            if ".runtime" in p.parts:
+            rel_to_core = p.relative_to(CORE_DIR)
+            if ".runtime" in rel_to_core.parts:
                 continue
             rel = p.relative_to(REPO_ROOT).with_suffix("")
             parts = list(rel.parts)
@@ -124,7 +125,8 @@ class CoreModularizationTestCase(unittest.TestCase):
         for mod_name, path in mod_map.items():
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             pkg_parts = mod_name.split(".")[:-1] if path.name != "__init__.py" else mod_name.split(".")
-            for node in ast.walk(tree):
+
+            def record_import(node: ast.stmt, *, add_edge: bool) -> None:
                 if isinstance(node, ast.Import):
                     for alias in node.names:
                         top = alias.name.split(".")[0]
@@ -132,7 +134,7 @@ class CoreModularizationTestCase(unittest.TestCase):
                             top in stdlib_names or top == "ultron",
                             f"{mod_name} imports non-stdlib module {alias.name}",
                         )
-                        if alias.name in mod_map and alias.name != mod_name:
+                        if add_edge and alias.name in mod_map and alias.name != mod_name:
                             edges[mod_name].add(alias.name)
                 elif isinstance(node, ast.ImportFrom):
                     if node.level > 0:
@@ -146,12 +148,34 @@ class CoreModularizationTestCase(unittest.TestCase):
                             top in stdlib_names or top in {"ultron", "core"},
                             f"{mod_name} imports non-stdlib module {target}",
                         )
-                    if target in mod_map and target != mod_name:
-                        edges[mod_name].add(target)
-                    for alias in node.names:
-                        cand = f"{target}.{alias.name}" if target else alias.name
-                        if cand in mod_map and cand != mod_name:
-                            edges[mod_name].add(cand)
+                    if add_edge:
+                        if target in mod_map and target != mod_name:
+                            edges[mod_name].add(target)
+                        for alias in node.names:
+                            cand = f"{target}.{alias.name}" if target else alias.name
+                            if cand in mod_map and cand != mod_name:
+                                edges[mod_name].add(cand)
+
+            def walk_runtime_top(stmts: list[ast.stmt], *, is_top_scope: bool) -> None:
+                for node in stmts:
+                    if isinstance(node, (ast.Import, ast.ImportFrom)):
+                        record_import(node, add_edge=is_top_scope)
+                    elif isinstance(node, ast.If):
+                        is_tc = isinstance(node.test, ast.Name) and node.test.id == "TYPE_CHECKING"
+                        walk_runtime_top(node.body, is_top_scope=is_top_scope and not is_tc)
+                        walk_runtime_top(node.orelse, is_top_scope=is_top_scope)
+                    elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        walk_runtime_top(node.body, is_top_scope=False)
+                    elif isinstance(node, ast.ClassDef):
+                        walk_runtime_top(node.body, is_top_scope=is_top_scope)
+                    elif isinstance(node, ast.Try):
+                        walk_runtime_top(node.body, is_top_scope=is_top_scope)
+                        for handler in node.handlers:
+                            walk_runtime_top(handler.body, is_top_scope=is_top_scope)
+                        walk_runtime_top(node.orelse, is_top_scope=is_top_scope)
+                        walk_runtime_top(node.finalbody, is_top_scope=is_top_scope)
+
+            walk_runtime_top(tree.body, is_top_scope=True)
 
         # Verify zero cycles via DFS 3-color traversal
         state: dict[str, int] = {}
@@ -165,6 +189,7 @@ class CoreModularizationTestCase(unittest.TestCase):
                     dfs(v, stack + [v])
             state[u] = 2
 
+        self.assertGreaterEqual(len(mod_map), 25)
         for m in sorted(edges):
             if state.get(m, 0) == 0:
                 dfs(m, [m])
