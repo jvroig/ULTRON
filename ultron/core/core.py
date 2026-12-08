@@ -41,449 +41,111 @@ try:
 except ImportError:  # pragma: no cover - non-POSIX fallback
     fcntl = None  # type: ignore[assignment]
 
-CORE_DIR = Path(__file__).resolve().parent
-ULTRON_DIR = CORE_DIR.parent
-DEFAULT_REPO_ROOT = ULTRON_DIR.parent
-TEMPLATES_DIR = CORE_DIR / "templates"
+_REPO_ROOT = str(Path(__file__).resolve().parents[2])
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
 
-DEFAULT_VIEW_MAX_CHARS = 20000
-DEFAULT_CONTEXT_DIGEST_MAX_BYTES = 4096
-EMPTY_CONTEXT_DIGEST = "(No open team threads or prior lessons yet.)"
-VIEW_SUMMARY_PREVIEW_MAX_CHARS = 200
-
-SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$")
-PLACEHOLDER_RE = re.compile(r"\{\{([A-Z0-9_]+)\}\}")
-
-BLUEPRINT_TIERS = ("small", "medium", "large")
-LEGACY_MODEL_ALIAS_NAMES = frozenset({"flash_lite", "flash", "pro"})
-MODEL_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._:/@-]{1,127}$")
-DEFAULT_MODEL = "inherit"
-CODEX_REASONING_EFFORTS = frozenset({"low", "medium", "high", "xhigh"})
-MODEL_PREFS_ENV = "ULTRON_MODEL_PREFERENCES_FILE"
-MODEL_PREFS_SCHEMA_VERSION = 1
-VALID_PROVIDER_KINDS = frozenset({"local", "remote"})
-SECRET_FIELD_NAMES = frozenset({
-    "api_key",
-    "apikey",
-    "token",
-    "secret",
-    "password",
-    "auth",
-    "bearer",
-    "credentials",
-})
-VALID_WORKSPACES = {"inherit", "share", "branch"}
-ROLE_CONTEXT_FILENAME = "role_context.generated.md"
-ROLE_CONTEXT_IMPORT = f"@{ROLE_CONTEXT_FILENAME}"
-HARNESS_TOOLS = {
-    "antigravity": {
-        "shell": "run_command", "read": "read_file", "write": "write_file", "edit": "edit_file",
-        "grep": "grep_search", "find": "find_by_name", "doorbell": "send_message",
-    },
-    "claude-code": {
-        "shell": "Bash", "read": "Read", "write": "Write", "edit": "Edit",
-        "grep": "Grep", "find": "Glob", "doorbell": "SendMessage",
-    },
-    "opencode": {
-        "shell": "bash", "read": "read", "write": "write", "edit": "edit",
-        "grep": "grep", "find": "glob", "doorbell": "bash",
-    },
-    "pi": {
-        "shell": "bash", "read": "read", "write": "write", "edit": "edit",
-        "grep": "grep", "find": "find", "doorbell": "bash",
-    },
-    "dsh": {
-        "shell": "bash", "read": "read", "write": "write", "edit": "edit",
-        "grep": "grep", "find": "glob", "doorbell": "bash",
-    },
-    "codex": {
-        "shell": "shell", "read": "read_file", "write": "apply_patch", "edit": "apply_patch",
-        "grep": "rg", "find": "find", "doorbell": "shell",
-    },
-}
-CLAUDE_BIN_ENV = "ULTRON_CLAUDE_BIN"
-HARNESS_ENV = "ULTRON_HARNESS"
-BG_SESSION_ID_RE = re.compile(r"claude attach\s+([A-Za-z0-9_-]+)")
-ANTIGRAVITY_ENV_MARKERS = ("ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID")
-OPENCODE_ENV_MARKERS = ("OPENCODE", "OPENCODE_SESSION_ID")
-PI_ENV_MARKERS = ("PI_CODING_AGENT_SESSION_DIR", "PI_CODING_AGENT_DIR")
-DSH_ENV_MARKERS = ("DSH_SESSION_ID",)
-CODEX_ENV_MARKERS = ("CODEX_THREAD_ID", "CODEX_SANDBOX")
-PI_BIN_ENV = "ULTRON_PI_BIN"
-DSH_BIN_ENV = "ULTRON_DSH_BIN"
-DSH_HOME_ENV = "ULTRON_DSH_HOME"
-CODEX_BIN_ENV = "ULTRON_CODEX_BIN"
-TURN_WORKERS_DIRNAME = "turn_workers"
-OPENCODE_URL_ENV = "ULTRON_OPENCODE_URL"
-DEFAULT_OPENCODE_URL = "http://127.0.0.1:4096"
-OPENCODE_SERVER_USER_ENV = "OPENCODE_SERVER_USERNAME"
-OPENCODE_SERVER_PASS_ENV = "OPENCODE_SERVER_PASSWORD"
-AGENTAPI_BIN_ENV = "ULTRON_AGENTAPI_BIN"
-ANTIGRAVITY_DAEMON_DIR_ENV = "ULTRON_ANTIGRAVITY_DAEMON_DIR"
-ANTIGRAVITY_BRAIN_DIR_ENV = "ULTRON_ANTIGRAVITY_BRAIN_DIR"
-DEFAULT_DOORBELL_VERIFY_TIMEOUT = 5.0
-DEFAULT_DOORBELL_POLL_INTERVAL = 0.25
-DOORBELL_VERIFY_FAIL_STATES = frozenset({"stalled", "errored"})
-CLAUDE_DOORBELL_MODEL = "haiku"
-ROLE_ID_ENV = "ULTRON_AGENT_ID"
-PRIME_ONLY_COMMANDS = frozenset({
-    "activate-agent", "activate-team", "add-provider", "add-role", "create-project", "create-team",
-    "disable-agent", "disable-team", "link-project", "log-decision", "register-prime",
-    "remove-model-pref", "remove-project", "remove-provider", "remove-team",
-    "review-decision", "set-campaign", "set-harness", "set-lifespan", "set-model",
-    "set-model-pref", "set-project", "set-target-repo", "spawn-team", "stop-team", "ui",
-    "update-project",
-})
-SUPPRESSING_MEMORY_FILES = ("CLAUDE.md", "CLAUDE.local.md")
-ROLE_CLAUDE_SETTINGS = {
-    "worktree": {"bgIsolation": "none"},
-    "permissions": {"deny": ["Agent", "Bash(claude:*)", "Bash(claude *)"]},
-}
-VALID_TEAM_STATUSES = {"active", "disabled"}
-VALID_TEAM_LIFESPANS = {"permanent", "ephemeral"}
-DEFAULT_TEAM_LIFESPAN = "permanent"
-VALID_AGENT_STATUSES = {"active", "disabled"}
-VALID_PROJECT_STATUSES = {"active", "paused", "archived"}
-VALID_PROJECT_RELATIONS = {"depends_on", "related_to", "shares_assets_with", "part_of"}
-VALID_DECISION_ORIGINS = {"user_guided", "prime_autonomous"}
-VALID_DECISION_REVIEW_STATUSES = {"approved", "pending_review", "needs_improvement", "overruled"}
-VALID_DECISION_SCOPES = {"global", "project", "team"}
-VALID_VISIBILITIES = {"personal", "team", "global"}
-VALID_THREAD_STATUSES = {"open", "in_progress", "resolved", "blocked", "closed"}
-
-PRIME_ID = "ultron-prime"
-RESERVED_SLUGS = {PRIME_ID, "prime", "teams", "roles", "workspace", "core", "hive"}
-
-
-def now_iso() -> str:
-    """UTC ISO-8601 timestamp with microsecond precision for deterministic event ordering."""
-    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-
-
-def generate_thread_id() -> str:
-    day = datetime.now(timezone.utc).strftime("%Y%m%d")
-    return f"t-{day}-{os.urandom(4).hex()}"
-
-
-def generate_post_id() -> str:
-    return f"p-{os.urandom(4).hex()}"
-
-
-def generate_event_id() -> str:
-    return f"e-{os.urandom(6).hex()}"
-
-
-def generate_decision_id() -> str:
-    day = datetime.now(timezone.utc).strftime("%Y%m%d")
-    return f"d-{day}-{os.urandom(4).hex()}"
-
-
-def render_template(template_text: str, values: Mapping[str, Any]) -> str:
-    """Single-pass {{KEY}} substitution safe against literal braces in user content."""
-    def _replace(match: re.Match[str]) -> str:
-        key = match.group(1)
-        if key not in values:
-            raise KeyError(f"Missing template placeholder '{{{{{key}}}}}'")
-        return str(values[key])
-
-    return PLACEHOLDER_RE.sub(_replace, template_text)
-
-
-def normalize_model(value: str, source: str = "") -> str:
-    cleaned = str(value).strip().lower()
-    where = f" in {source}" if source else ""
-    if cleaned == "inherit":
-        return "inherit"
-    if cleaned in BLUEPRINT_TIERS or cleaned in LEGACY_MODEL_ALIAS_NAMES:
-        raise ValueError(
-            f"Invalid runtime model '{value}'{where}. Runtime roles require 'inherit' or an explicit "
-            f"model ID (symbolic tiers {list(BLUEPRINT_TIERS)} and legacy aliases "
-            f"{sorted(LEGACY_MODEL_ALIAS_NAMES)} are not allowed at runtime). "
-            f"Use 'set-model-pref' / 'model-prefs' to configure blueprint tier mappings."
-        )
-    if (
-        MODEL_ID_RE.match(cleaned)
-        and ".." not in cleaned
-        and "//" not in cleaned
-        and not cleaned.endswith("/")
-    ):
-        return cleaned
-    raise ValueError(
-        f"Invalid model '{value}'{where}. Must be 'inherit' or an explicit model ID "
-        f"matching {MODEL_ID_RE.pattern}."
-    )
-
-
-def resolve_opencode_model(model: str) -> Optional[Dict[str, str]]:
-    """Resolve a normalized ULTRON model string to an OpenCode {'providerID', 'modelID'} dict.
-
-    - 'inherit' returns None (omit model so OpenCode uses the server's opencode.json default).
-    - Explicit models must use 'provider/model' format (e.g. 'ollama/qwen3-coder:32b').
-    """
-    cleaned = normalize_model(model)
-    if cleaned == "inherit":
-        return None
-    if "/" not in cleaned:
-        raise ValueError(
-            f"OpenCode explicit model '{cleaned}' must be in 'provider/model' format "
-            f"(e.g. 'ollama/qwen3-coder:32b' or 'vllm/deepseek-r1-32b'), or 'inherit'."
-        )
-    provider_id, model_id = cleaned.split("/", 1)
-    if not provider_id or not model_id:
-        raise ValueError(
-            f"OpenCode explicit model '{cleaned}' must have non-empty provider and model IDs ('provider/model')."
-        )
-    return {"providerID": provider_id, "modelID": model_id}
-
-
-def resolve_antigravity_model(model: str) -> Optional[str]:
-    """Resolve a normalized runtime model for Antigravity `agentapi new-conversation`.
-
-    Returns None when `--model` should be omitted (inherit default model).
-    """
-    cleaned = normalize_model(model)
-    return None if cleaned == "inherit" else cleaned
-
-
-def resolve_pi_model(model: str) -> Optional[str]:
-    """Resolve a normalized ULTRON model string for Pi (`pi --model <pattern>`).
-
-    - 'inherit' returns None (omit --model so Pi uses its configured default).
-    - Explicit models (e.g. 'anthropic/claude-sonnet-4-5:high', 'sonnet:medium') pass through verbatim.
-    """
-    cleaned = normalize_model(model)
-    if cleaned == "inherit":
-        return None
-    return cleaned
-
-
-def resolve_dsh_model(model: str) -> Optional[Tuple[Optional[str], str]]:
-    """Resolve a normalized ULTRON model string for DeepSeekHarness (`--patch` model override).
-
-    Returns None for 'inherit', or (provider_or_none, model_id) for explicit overrides.
-    """
-    cleaned = normalize_model(model)
-    if cleaned == "inherit":
-        return None
-    if "/" in cleaned:
-        provider_id, model_id = cleaned.split("/", 1)
-        if not provider_id or not model_id:
-            raise ValueError(
-                f"DeepSeekHarness model '{cleaned}' must have non-empty provider and model IDs when using '/'."
-            )
-        return provider_id, model_id
-    return None, cleaned
-
-
-def resolve_codex_model(model: str) -> Optional[Tuple[str, Optional[str]]]:
-    """Resolve a normalized ULTRON model string for OpenAI Codex CLI (`-m <model>` + optional reasoning effort).
-
-    Supports optional ':<effort>' suffix where effort in {'low', 'medium', 'high', 'xhigh'}.
-    Returns None for 'inherit', or (model_id, reasoning_effort_or_none).
-    """
-    cleaned = normalize_model(model)
-    if cleaned == "inherit":
-        return None
-    if ":" in cleaned:
-        base, suffix = cleaned.rsplit(":", 1)
-        if suffix in CODEX_REASONING_EFFORTS and base:
-            return base, suffix
-    return cleaned, None
-
-
-def swarm_name_for(agent_id: str) -> str:
-    """Deterministically map an ULTRON agent_id to a valid Antigravity swarm roster name.
-
-    Swarm worker names must be lowercase, start with a letter or digit, be <= 24 chars of
-    [a-z0-9_-], and never be 'all', 'coordinator', or 'coordinator-*'.
-    ULTRON PRIME maps to 'coordinator' (the swarm coordinator handle).
-    """
-    if agent_id == PRIME_ID:
-        return "coordinator"
-    team_slug, role_slug = agent_id.split("/", 1)
-    base = f"{team_slug}-{role_slug}".lower()
-    if base in {"all", "coordinator"} or base.startswith("coordinator-"):
-        base = f"u-{base}"
-    if len(base) <= 24:
-        return base
-    digest = hashlib.sha256(agent_id.encode("utf-8")).hexdigest()[:4]
-    prefix = base[:19].rstrip("-_") or "u"
-    return f"{prefix}-{digest}"
-
-
-def with_role_context_import(charter_md: str) -> str:
-    if ROLE_CONTEXT_IMPORT in charter_md.splitlines():
-        return charter_md
-    return charter_md.rstrip("\n") + f"\n\n{ROLE_CONTEXT_IMPORT}\n"
-
-
-def without_role_context_import(charter_md: str) -> str:
-    return "\n".join(l for l in charter_md.splitlines() if l.strip() != ROLE_CONTEXT_IMPORT).rstrip()
-
-
-def session_name_for(agent_id: str) -> str:
-    team_slug, role_slug = agent_id.split("/", 1)
-    return f"ultron--{team_slug}--{role_slug}"
-
-
-def validate_slug(value: str, label: str = "slug") -> str:
-    cleaned = value.strip()
-    if not SLUG_RE.match(cleaned):
-        raise ValueError(
-            f"Invalid {label} '{value}'. Must match {SLUG_RE.pattern} (lowercase letters, digits, hyphens)."
-        )
-    if cleaned in RESERVED_SLUGS:
-        raise ValueError(f"Invalid {label} '{value}': '{cleaned}' is reserved.")
-    return cleaned
-
-
-def validate_role_slug(value: str) -> str:
-    cleaned = value.strip()
-    if not SLUG_RE.match(cleaned):
-        raise ValueError(
-            f"Invalid role '{value}'. Must match {SLUG_RE.pattern} (lowercase letters, digits, hyphens)."
-        )
-    if cleaned in {PRIME_ID, "prime", "teams", "roles", "workspace"}:
-        raise ValueError(f"Invalid role '{value}': '{cleaned}' is reserved.")
-    return cleaned
-
-
-def normalize_project_subpath(value: str) -> str:
-    cleaned = (value or "").strip()
-    if not cleaned:
-        return ""
-    if "\x00" in cleaned:
-        raise ValueError("Invalid project subpath: null byte not allowed.")
-    if not cleaned.replace("\\", "/").strip("/"):
-        return ""
-    if cleaned.startswith(("/", "~", "\\\\")) or (
-        len(cleaned) >= 2 and cleaned[1] == ":" and cleaned[0].isalpha()
-    ):
-        raise ValueError(
-            f"Invalid project subpath '{value}': must be relative to the repository root."
-        )
-    parts = [seg for seg in cleaned.replace("\\", "/").split("/") if seg]
-    for seg in parts:
-        if seg in (".", ".."):
-            raise ValueError(
-                f"Invalid project subpath '{value}': path traversal segment '{seg}' is not allowed."
-            )
-    return "/".join(parts)
-
-
-def normalize_agent_id(value: str) -> str:
-    cleaned = value.strip().lower()
-    if cleaned == PRIME_ID:
-        return PRIME_ID
-    if "/" not in cleaned:
-        raise ValueError(
-            f"Invalid agent_id '{value}'. Must be '{PRIME_ID}' or '<team-slug>/<role-slug>'."
-        )
-    parts = cleaned.split("/")
-    if len(parts) != 2 or not parts[0] or not parts[1]:
-        raise ValueError(
-            f"Invalid agent_id '{value}'. Must be '{PRIME_ID}' or '<team-slug>/<role-slug>'."
-        )
-    validate_slug(parts[0], "team slug")
-    validate_role_slug(parts[1])
-    return f"{parts[0]}/{parts[1]}"
-
-
-SESSIONS_BACKUP_COUNT = 5
-
-
-def _fsync_dir(dir_path: Path) -> None:
-    """Best-effort POSIX directory fsync after atomic rename."""
-    flags = getattr(os, "O_RDONLY", 0) | getattr(os, "O_DIRECTORY", 0)
-    fd: Optional[int] = None
-    try:
-        fd = os.open(str(dir_path), flags)
-        os.fsync(fd)
-    except OSError:
-        pass
-    finally:
-        if fd is not None:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
+from ultron.core import fs_io as _fs_io
+from ultron.core.constants import (
+    AGENTAPI_BIN_ENV,
+    ANTIGRAVITY_BRAIN_DIR_ENV,
+    ANTIGRAVITY_DAEMON_DIR_ENV,
+    ANTIGRAVITY_ENV_MARKERS,
+    BG_SESSION_ID_RE,
+    BLUEPRINT_TIERS,
+    CLAUDE_BIN_ENV,
+    CLAUDE_DOORBELL_MODEL,
+    CODEX_BIN_ENV,
+    CODEX_ENV_MARKERS,
+    CODEX_REASONING_EFFORTS,
+    CORE_DIR,
+    DEFAULT_CONTEXT_DIGEST_MAX_BYTES,
+    DEFAULT_DOORBELL_POLL_INTERVAL,
+    DEFAULT_DOORBELL_VERIFY_TIMEOUT,
+    DEFAULT_MODEL,
+    DEFAULT_OPENCODE_URL,
+    DEFAULT_REPO_ROOT,
+    DEFAULT_TEAM_LIFESPAN,
+    DEFAULT_VIEW_MAX_CHARS,
+    DOORBELL_VERIFY_FAIL_STATES,
+    DSH_BIN_ENV,
+    DSH_ENV_MARKERS,
+    DSH_HOME_ENV,
+    EMPTY_CONTEXT_DIGEST,
+    HARNESS_ENV,
+    HARNESS_TOOLS,
+    LEGACY_MODEL_ALIAS_NAMES,
+    MODEL_ID_RE,
+    MODEL_PREFS_ENV,
+    MODEL_PREFS_SCHEMA_VERSION,
+    OPENCODE_ENV_MARKERS,
+    OPENCODE_SERVER_PASS_ENV,
+    OPENCODE_SERVER_USER_ENV,
+    OPENCODE_URL_ENV,
+    PI_BIN_ENV,
+    PI_ENV_MARKERS,
+    PLACEHOLDER_RE,
+    PRIME_ID,
+    PRIME_ONLY_COMMANDS,
+    PROJECT_GUIDELINE_FILENAMES,
+    RESERVED_SLUGS,
+    ROLE_CLAUDE_SETTINGS,
+    ROLE_CONTEXT_FILENAME,
+    ROLE_CONTEXT_IMPORT,
+    ROLE_ID_ENV,
+    SECRET_FIELD_NAMES,
+    SESSIONS_BACKUP_COUNT,
+    SLUG_RE,
+    SUPPRESSING_MEMORY_FILES,
+    TEMPLATES_DIR,
+    TURN_WORKERS_DIRNAME,
+    ULTRON_DIR,
+    VALID_AGENT_STATUSES,
+    VALID_DECISION_ORIGINS,
+    VALID_DECISION_REVIEW_STATUSES,
+    VALID_DECISION_SCOPES,
+    VALID_PROJECT_RELATIONS,
+    VALID_PROJECT_STATUSES,
+    VALID_PROVIDER_KINDS,
+    VALID_TEAM_LIFESPANS,
+    VALID_TEAM_STATUSES,
+    VALID_THREAD_STATUSES,
+    VALID_VISIBILITIES,
+    VALID_WORKSPACES,
+    VIEW_SUMMARY_PREVIEW_MAX_CHARS,
+)
+from ultron.core.fs_io import _fsync_dir, append_jsonl_event
+from ultron.core.utils import (
+    detect_target_repo_guidelines,
+    generate_decision_id,
+    generate_event_id,
+    generate_post_id,
+    generate_thread_id,
+    normalize_agent_id,
+    normalize_model,
+    normalize_project_subpath,
+    now_iso,
+    render_template,
+    resolve_antigravity_model,
+    resolve_codex_model,
+    resolve_dsh_model,
+    resolve_opencode_model,
+    resolve_pi_model,
+    session_name_for,
+    swarm_name_for,
+    validate_role_slug,
+    validate_slug,
+    with_role_context_import,
+    without_role_context_import,
+)
 
 
 def atomic_write_json(target_path: Path, data: Any) -> None:
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = target_path.with_name(
-        f".{target_path.name}.tmp.{os.getpid()}.{os.urandom(3).hex()}"
-    )
-    try:
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False, sort_keys=True)
-            f.write("\n")
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_path, target_path)
-        _fsync_dir(target_path.parent)
-    finally:
-        if tmp_path.exists():
-            try:
-                tmp_path.unlink()
-            except OSError:
-                pass
+    return _fs_io.atomic_write_json(target_path, data, _fsync_dir_fn=_fsync_dir)
 
 
 def atomic_write_text(target_path: Path, text: str) -> None:
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = target_path.with_name(
-        f".{target_path.name}.tmp.{os.getpid()}.{os.urandom(3).hex()}"
-    )
-    try:
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            f.write(text)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_path, target_path)
-        _fsync_dir(target_path.parent)
-    finally:
-        if tmp_path.exists():
-            try:
-                tmp_path.unlink()
-            except OSError:
-                pass
-
-
-def append_jsonl_event(target_path: Path, event: Mapping[str, Any]) -> None:
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    line = json.dumps(event, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
-    with open(target_path, "a", encoding="utf-8") as f:
-        f.write(line)
-        f.flush()
-        os.fsync(f.fileno())
-
-
-PROJECT_GUIDELINE_FILENAMES = ("AGENTS.md", "CLAUDE.md", ".cursorrules", "CONTRIBUTING.md")
-
-
-def detect_target_repo_guidelines(repo_abs: str | Path) -> Tuple[List[str], str]:
-    """Detect project-specific guideline files in the target repository root."""
-    path = Path(repo_abs)
-    if not path.is_dir():
-        return [], (
-            "  - **Project Guidelines:** None detected at repository root (`AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`). "
-            "Inspect `README.md` or repository docs for project conventions and commit standards."
-        )
-    found = [f for f in PROJECT_GUIDELINE_FILENAMES if (path / f).is_file()]
-    if found:
-        joined = ", ".join(f"`{f}`" for f in found)
-        note = (
-            f"  - **Project Guidelines Detected:** {joined} at `{path}`.\n"
-            f"  - **Mandatory Adherence:** You MUST read and strictly follow these developer guidelines for all coding conventions, "
-            f"commit cadences (e.g. frequent small commits), testing standards, and architectural invariants in this repository."
-        )
-    else:
-        note = (
-            "  - **Project Guidelines:** None detected at repository root (`AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`). "
-            "Inspect `README.md` or repository docs for project conventions and commit standards."
-        )
-    return found, note
+    return _fs_io.atomic_write_text(target_path, text, _fsync_dir_fn=_fsync_dir)
 
 
 class HarnessAdapter:
@@ -7635,453 +7297,26 @@ class UltronCore:
         }
 
 
-# ----------------------------------------------------------------------
-# Human-Readable Formatters
-# ----------------------------------------------------------------------
-
-
-def format_org_tree(core: UltronCore, include_archived: bool = False) -> str:
-    prime = core.get_agent(PRIME_ID)
-    teams = core.list_teams(include_archived=include_archived)
-    prime_state = (
-        f"ACTIVE ({prime['conversation_id']})"
-        if prime and prime["status"] == "active" and prime["conversation_id"]
-        else "UNREGISTERED"
-    )
-    lines = [f"[ULTRON HIVE] {PRIME_ID.upper()} [{prime_state}]"]
-    if not teams:
-        lines.append("  └── (No teams created in ultron/hive/ yet)")
-        return "\n".join(lines)
-
-    visible_slugs = {t["slug"] for t in teams}
-    by_parent: Dict[Optional[str], List[Dict[str, Any]]] = {}
-    for t in teams:
-        p_key = t["parent_team"] if t["parent_team"] in visible_slugs else None
-        by_parent.setdefault(p_key, []).append(t)
-
-    def render_branch(parent: Optional[str], prefix: str) -> None:
-        children = by_parent.get(parent, [])
-        for idx, t in enumerate(children):
-            is_last = idx == len(children) - 1
-            connector = "└── " if is_last else "├── "
-            active_roles = sum(1 for r in t["roles"] if r["status"] == "active")
-            role_names = ", ".join(
-                f"{r['role']}*" if r["status"] == "active" else r["role"]
-                for r in t["roles"]
-            )
-            bp_suffix = f" blueprint={t['blueprint']}" if t.get("blueprint") else ""
-            proj_suffix = f" project={t['project']}" if t.get("project") else ""
-            life_suffix = f" lifespan={t['lifespan']}" if t.get("lifespan") == "ephemeral" else ""
-            arch_suffix = " [ARCHIVED]" if t.get("archived") else ""
-            repo_suffix = f" repo={t['target_repo']}" if t.get("target_repo") else ""
-            lines.append(
-                f"{prefix}{connector}[L{t['layer']}] {t['slug']} ({t['name']}) "
-                f"[{t['status'].upper()} | {active_roles}/{len(t['roles'])} active] "
-                f"roles: [{role_names}]{bp_suffix}{proj_suffix}{life_suffix}{arch_suffix}{repo_suffix}"
-            )
-            next_prefix = prefix + ("    " if is_last else "│   ")
-            render_branch(t["slug"], next_prefix)
-
-    render_branch(None, "  ")
-    return "\n".join(lines)
-
-
-def format_agent_table(agents: List[Dict[str, Any]]) -> str:
-    if not agents:
-        return "[ULTRON] No registered agents/roles found."
-    lines = [f"[ULTRON] Registered Roles & Sessions ({len(agents)}):\n"]
-    header = (
-        f"{'AGENT ID':<28} {'STATUS':<10} {'MODEL':<10} "
-        f"{'DOORBELL ADDRESS':<38} {'TITLE'}"
-    )
-    lines.append(header)
-    lines.append("-" * 110)
-    for a in agents:
-        cid = a["conversation_id"] or "-"
-        lines.append(
-            f"{a['agent_id']:<28} {a['status']:<10} {a['model']:<10} {cid:<38} {a['title']}"
-        )
-    return "\n".join(lines)
-
-
-def format_project_list(projects: List[Dict[str, Any]]) -> str:
-    if not projects:
-        return "[ULTRON] No projects registered in ultron/core/projects/."
-    lines = [f"[ULTRON] Projects Catalog ({len(projects)}):"]
-    for p in projects:
-        indent = "  " * p["layer"]
-        target_note = f" path={p['effective_target_path']}" if p["effective_target_path"] else ""
-        parent_note = f" parent={p['parent_project']}" if p["parent_project"] else ""
-        rels_note = (
-            " links=[" + ", ".join(f"{r['relation']}:{r['target']}" for r in p["relationships"]) + "]"
-            if p["relationships"]
-            else ""
-        )
-        lines.append(
-            f"{indent}[L{p['layer']}] {p['slug']} ({p['name']}) [{p['status'].upper()}]"
-            f"{parent_note}{target_note}{rels_note}"
-        )
-    return "\n".join(lines)
-
-
-def format_project_info(p: Mapping[str, Any]) -> str:
-    lines = [f"[ULTRON] Project: {p['slug']} ({p['name']}) [{p['status'].upper()}]"]
-    if p.get("description"):
-        lines.append(f"  Description:     {p['description']}")
-    lines.append(f"  Parent Project:  {p.get('parent_project') or '(root)'}")
-    lines.append(f"  Lineage:         {' -> '.join(p.get('lineage', []))}")
-    lines.append(f"  Repo Path:       {p.get('repo_path') or '(inherited / none)'}")
-    lines.append(f"  Subpath:         {p.get('subpath') or '(root)'}")
-    lines.append(f"  Effective Path:  {p.get('effective_target_path') or '(none)'}")
-    if p.get("relationships"):
-        rels = ", ".join(
-            f"{r['relation']} -> {r['target']}" + (f" ({r['note']})" if r.get("note") else "")
-            for r in p["relationships"]
-        )
-        lines.append(f"  Relationships:   {rels}")
-    if p.get("subprojects"):
-        subs = ", ".join(f"{s['slug']} [{s['status']}]" for s in p["subprojects"])
-        lines.append(f"  Subprojects:     {subs}")
-    if p.get("teams"):
-        tms = ", ".join(f"{t['slug']} [{t['status']}/{t['lifespan']}]" for t in p["teams"])
-        lines.append(f"  Bound Teams:     {tms}")
-    return "\n".join(lines)
-
-
-def format_decision_list(decisions: List[Dict[str, Any]]) -> str:
-    if not decisions:
-        return "[ULTRON] No Prime Decisions recorded in ultron/core/decisions/."
-    lines = [f"[ULTRON] Prime Decisions ({len(decisions)}):"]
-    for d in decisions:
-        scope_badge = d["scope"]
-        if d["scope"] == "project" and d.get("project_slug"):
-            scope_badge = f"project:{d['project_slug']}"
-        elif d["scope"] == "team" and d.get("team_slug"):
-            scope_badge = f"team:{d['team_slug']}"
-        lines.append(
-            f"  * {d['id']} [{d['review_status'].upper()} | {d['origin']} | {scope_badge}] "
-            f"{d['title']} -> {d['decision']}"
-        )
-    return "\n".join(lines)
-
-
-def format_decision_view(d: Mapping[str, Any]) -> str:
-    lines = ["=" * 84]
-    lines.append(f"DECISION {d['id']}: {d['title']}")
-    scope_badge = d["scope"]
-    if d["scope"] == "project" and d.get("project_slug"):
-        scope_badge = f"project:{d['project_slug']}"
-    elif d["scope"] == "team" and d.get("team_slug"):
-        scope_badge = f"team:{d['team_slug']}"
-    lines.append(
-        f"Status: [{d['review_status'].upper()}] | Origin: [{d['origin']}] | Scope: [{scope_badge}] | By: {d['decided_by']} ({d['created_at'][:19]})"
-    )
-    lines.append("=" * 84)
-    lines.append(f"Decision:          {d['decision']}")
-    if d.get("original_decision") and d["original_decision"] != d["decision"]:
-        lines.append(f"Original Decision: {d['original_decision']}")
-    if d.get("rationale"):
-        lines.append(f"Rationale:         {d['rationale']}")
-    if d.get("tags"):
-        lines.append(f"Tags:              [{d['tags']}]")
-    for rev in d.get("reviews", []):
-        lines.append(
-            f"\n--- Review ({rev['review_status'].upper()}) by @{rev['reviewer']} at {rev['created_at'][:19]} ---"
-        )
-        if rev.get("replacement_decision"):
-            lines.append(f"  Replacement: {rev['replacement_decision']}")
-        if rev.get("notes"):
-            lines.append(f"  Notes:       {rev['notes']}")
-    lines.append("=" * 84)
-    return "\n".join(lines)
-
-
-def format_scope_badge(t: Mapping[str, Any]) -> str:
-    vis = t.get("visibility", "team")
-    if vis == "personal":
-        return f"personal:{t.get('owner_agent')}"
-    if vis == "team":
-        if t.get("with_team"):
-            return f"team:{t.get('team_slug')}<->{t.get('with_team')}"
-        return f"team:{t.get('team_slug')}"
-    return "global"
-
-
-def _truncate_utf8_bytes(text: str, max_bytes: int) -> str:
-    if max_bytes <= 0:
-        return ""
-    encoded = text.encode("utf-8")
-    if len(encoded) <= max_bytes:
-        return text
-    return encoded[:max_bytes].decode("utf-8", errors="ignore")
-
-
-def _slice_thread_posts(
-    posts: Sequence[Mapping[str, Any]], tail: Optional[int]
-) -> Tuple[List[Mapping[str, Any]], int]:
-    """Slice posts to root + last `tail` replies. Returns (selected_posts, omitted_count)."""
-    if tail is not None and tail < 0:
-        raise ValueError("--tail must be >= 0.")
-    post_list = list(posts)
-    if tail is None or len(post_list) <= 1 + tail:
-        return post_list, 0
-    if tail == 0:
-        return [post_list[0]], len(post_list) - 1
-    omitted = len(post_list) - 1 - tail
-    return [post_list[0], *post_list[-tail:]], omitted
-
-
-def _format_post_preview(
-    content: Any, max_chars: int = VIEW_SUMMARY_PREVIEW_MAX_CHARS
-) -> str:
-    non_empty = [line.strip() for line in str(content or "").splitlines() if line.strip()]
-    if not non_empty:
-        return "(empty)"
-    has_more = len(non_empty) > 2
-    preview = " | ".join(non_empty[:2])
-    if len(preview) > max_chars:
-        return preview[: max_chars - 3] + "..."
-    if has_more and not preview.endswith("..."):
-        if len(preview) + 3 > max_chars:
-            return preview[: max_chars - 3] + "..."
-        return preview + "..."
-    return preview
-
-
-def _format_thread_header(thread: Mapping[str, Any]) -> str:
-    lines = [
-        "=" * 84,
-        f"THREAD {thread['id']}: {thread['title']}",
-        (
-            f"Scope: [{format_scope_badge(thread)}] | Category: [{thread['category'].upper()}] | "
-            f"Status: [{thread['status'].upper()}] | By: {thread['author']} ({thread['created_at'][:19]})"
-        ),
-        "=" * 84,
-    ]
-    return "\n".join(lines)
-
-
-def _format_single_post(post: Mapping[str, Any]) -> str:
-    reply_info = (
-        f" (reply to {post['parent_post_id']})" if post.get("parent_post_id") else ""
-    )
-    lines = [
-        f"--- Post {post['id']} by @{post['author']}{reply_info} at {post['created_at'][:19]} ---"
-    ]
-    if post.get("tags"):
-        lines.append(f"Tags: [{post['tags']}]")
-    lines.append("")
-    for line in str(post.get("content", "")).splitlines():
-        lines.append(f"  {line}")
-    return "\n".join(lines)
-
-
-def _format_summary_post(post: Mapping[str, Any]) -> str:
-    tags_part = f" [tags: {post['tags']}]" if post.get("tags") else ""
-    created = str(post.get("created_at") or "")[:19]
-    return (
-        f"- [{post['id']}] @{post['author']} ({created}){tags_part}\n"
-        f"  {_format_post_preview(post.get('content', ''))}"
-    )
-
-
-def _omitted_replies_banner(
-    omitted: int, reason: str = "pass --full to view all"
-) -> str:
-    noun = "reply" if omitted == 1 else "replies"
-    return f"... [{omitted} earlier {noun} omitted — {reason}] ..."
-
-
-def format_thread_view(thread: Dict[str, Any], tail: Optional[int] = None) -> str:
-    posts, omitted = _slice_thread_posts(thread.get("posts", []), tail)
-    lines = [_format_thread_header(thread)]
-    for idx, post in enumerate(posts):
-        lines.append("\n" + _format_single_post(post))
-        if idx == 0 and omitted > 0:
-            lines.append("\n" + _omitted_replies_banner(omitted))
-    lines.append("\n" + "=" * 84)
-    return "\n".join(lines)
-
-
-def format_thread_summary(
-    thread: Mapping[str, Any], tail: Optional[int] = None
-) -> str:
-    all_posts = thread.get("posts", [])
-    posts, omitted = _slice_thread_posts(all_posts, tail)
-    lines = [_format_thread_header(thread)]
-    lines.append(f"Summary ({len(all_posts)} posts total):")
-    for idx, post in enumerate(posts):
-        lines.append(_format_summary_post(post))
-        if idx == 0 and omitted > 0:
-            lines.append(f"  {_omitted_replies_banner(omitted)}")
-    lines.append("=" * 84)
-    return "\n".join(lines)
-
-
-def render_view_with_spill(
-    thread: Dict[str, Any],
-    runtime_dir: Path,
-    tail: Optional[int] = None,
-    summary: bool = False,
-    max_chars: int = DEFAULT_VIEW_MAX_CHARS,
-    full: bool = False,
-    as_agent: Optional[str] = None,
-) -> Tuple[str, Optional[Path]]:
-    if tail is not None and tail < 0:
-        raise ValueError("--tail must be >= 0.")
-    if max_chars < 0:
-        raise ValueError("--max-chars must be >= 0.")
-
-    rendered = (
-        format_thread_summary(thread, tail=tail)
-        if summary
-        else format_thread_view(thread, tail=tail)
-    )
-    if full or max_chars == 0 or len(rendered) <= max_chars:
-        return rendered, None
-
-    safe_tid = Path(str(thread["id"])).name
-    spill_path = runtime_dir / "cache" / f"view_{safe_tid}.md"
-    atomic_write_text(spill_path, format_thread_markdown(thread))
-
-    full_chars = len(rendered)
-    all_posts = list(thread.get("posts", []))
-    total_posts = len(all_posts)
-    header = _format_thread_header(thread)
-
-    def _make_spill_footer(omitted_count: int) -> str:
-        return "\n".join(
-            [
-                "=" * 84,
-                f"Output truncated ({full_chars} chars > {max_chars} limit; {omitted_count} of {total_posts} posts omitted)",
-                f"Full thread saved to: {spill_path}",
-                f'Inspect: grep -n "^## " {spill_path}  |  sed -n "1,120p" {spill_path}',
-                "Or re-run with: --full",
-                "=" * 84,
-            ]
-        )
-
-    worst_footer = _make_spill_footer(total_posts)
-    min_full_envelope = len(header) + len(worst_footer) + 4
-    if max_chars < min_full_envelope:
-        minimal = "\n".join(
-            [
-                f"THREAD {thread['id']}: {thread['title']}",
-                f"Output truncated ({full_chars} chars > {max_chars} limit; {total_posts} of {total_posts} posts omitted)",
-                f"Full thread saved to: {spill_path}",
-                f'Inspect: grep -n "^## " {spill_path}  |  sed -n "1,120p" {spill_path}',
-                "Or re-run with: --full",
-            ]
-        )
-        return minimal, spill_path
-
-    body_budget = max_chars - len(header) - len(worst_footer) - 4
-    formatter = _format_summary_post if summary else _format_single_post
-
-    if not all_posts:
-        actual_footer = _make_spill_footer(0)
-        return f"{header}\n\n{actual_footer}", spill_path
-
-    root_str = formatter(all_posts[0])
-    replies = all_posts[1:]
-    included_tail: List[str] = []
-    omitted_replies = len(replies)
-
-    if len(root_str) > body_budget:
-        trunc_suffix = "\n  ... [root post truncated; see full file below]"
-        if body_budget > len(trunc_suffix):
-            root_str = root_str[: body_budget - len(trunc_suffix)].rstrip() + trunc_suffix
-        else:
-            root_str = trunc_suffix.strip()[:body_budget]
-        body_parts = [root_str]
-    else:
-        tail_rev: List[str] = []
-        for reply in reversed(replies):
-            r_str = formatter(reply)
-            cand_rev = tail_rev + [r_str]
-            cand_omitted = len(replies) - len(cand_rev)
-            cand_parts = [root_str]
-            if cand_omitted > 0:
-                cand_parts.append(
-                    _omitted_replies_banner(
-                        cand_omitted, reason="full thread saved to cache below"
-                    )
-                )
-            cand_parts.extend(reversed(cand_rev))
-            if len("\n\n".join(cand_parts)) <= body_budget:
-                tail_rev = cand_rev
-            else:
-                break
-        included_tail = list(reversed(tail_rev))
-        omitted_replies = len(replies) - len(included_tail)
-        body_parts = [root_str]
-        if omitted_replies > 0:
-            banner = _omitted_replies_banner(
-                omitted_replies, reason="full thread saved to cache below"
-            )
-            if len("\n\n".join([*body_parts, banner, *included_tail])) <= body_budget:
-                body_parts.append(banner)
-        body_parts.extend(included_tail)
-
-    body = "\n\n".join(body_parts)
-    actual_footer = _make_spill_footer(omitted_replies)
-    preview = f"{header}\n\n{body}\n\n{actual_footer}" if body else f"{header}\n\n{actual_footer}"
-    return preview, spill_path
-
-
-def format_thread_markdown(thread: Mapping[str, Any]) -> str:
-    scope = format_scope_badge(thread)
-    post_count = thread.get("post_count", len(thread.get("posts", [])))
-    t_id = thread.get("id", "")
-    t_title = thread.get("title", "")
-    t_cat = thread.get("category", "")
-    t_status = thread.get("status", "")
-    t_vis = thread.get("visibility", "")
-    t_author = thread.get("author", "")
-    t_created = thread.get("created_at", "")
-    t_updated = thread.get("updated_at", "")
-
-    parts: List[str] = []
-    header_lines = [
-        f"# Thread: {t_title} ({t_id})",
-        "",
-        f"- **Thread ID:** `{t_id}`",
-        f"- **Category:** `{t_cat}`",
-        f"- **Status:** `{t_status}`",
-        f"- **Visibility:** `{t_vis}`",
-        f"- **Scope:** `{scope}`",
-        f"- **Author:** `@{t_author}`",
-        f"- **Created At:** `{t_created}`",
-        f"- **Updated At:** `{t_updated}`",
-        f"- **Total Posts:** {post_count}",
-    ]
-    parts.append("\n".join(header_lines))
-
-    posts = thread.get("posts", [])
-    for idx, post in enumerate(posts):
-        p_id = post.get("id", "")
-        p_author = post.get("author", "")
-        p_created = post.get("created_at", "")
-        p_parent = post.get("parent_post_id")
-        p_tags = post.get("tags")
-        p_content = str(post.get("content", ""))
-
-        post_lines: List[str] = []
-        if idx == 0:
-            post_lines.append(f"## Root Post ({p_id})")
-        else:
-            post_lines.append(f"## Reply ({p_id})")
-        post_lines.append(f"- **Author:** `@{p_author}`")
-        post_lines.append(f"- **Created At:** `{p_created}`")
-        if idx > 0 and p_parent:
-            post_lines.append(f"- **In Reply To:** {p_parent}")
-        if p_tags:
-            post_lines.append(f"- **Tags:** [{p_tags}]")
-        post_lines.append("")
-        post_lines.append(p_content)
-        parts.append("\n".join(post_lines))
-
-    return "\n\n---\n\n".join(parts) + "\n"
+from ultron.core.formatters import (
+    _format_post_preview,
+    _format_single_post,
+    _format_summary_post,
+    _format_thread_header,
+    _omitted_replies_banner,
+    _slice_thread_posts,
+    _truncate_utf8_bytes,
+    format_agent_table,
+    format_decision_list,
+    format_decision_view,
+    format_org_tree,
+    format_project_info,
+    format_project_list,
+    format_scope_badge,
+    format_thread_markdown,
+    format_thread_summary,
+    format_thread_view,
+    render_view_with_spill,
+)
 
 
 # ----------------------------------------------------------------------

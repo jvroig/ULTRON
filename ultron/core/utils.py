@@ -1,0 +1,281 @@
+"""ID generation, model resolution, slug/path validation, and template helpers."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import hashlib
+import os
+from pathlib import Path
+import re
+from typing import Any, Dict, List, Mapping, Optional, Tuple
+
+from .constants import (
+    BLUEPRINT_TIERS,
+    CODEX_REASONING_EFFORTS,
+    LEGACY_MODEL_ALIAS_NAMES,
+    MODEL_ID_RE,
+    PLACEHOLDER_RE,
+    PRIME_ID,
+    PROJECT_GUIDELINE_FILENAMES,
+    RESERVED_SLUGS,
+    ROLE_CONTEXT_IMPORT,
+    SLUG_RE,
+)
+
+
+def now_iso() -> str:
+    """UTC ISO-8601 timestamp with microsecond precision for deterministic event ordering."""
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def generate_thread_id() -> str:
+    day = datetime.now(timezone.utc).strftime("%Y%m%d")
+    return f"t-{day}-{os.urandom(4).hex()}"
+
+
+def generate_post_id() -> str:
+    return f"p-{os.urandom(4).hex()}"
+
+
+def generate_event_id() -> str:
+    return f"e-{os.urandom(6).hex()}"
+
+
+def generate_decision_id() -> str:
+    day = datetime.now(timezone.utc).strftime("%Y%m%d")
+    return f"d-{day}-{os.urandom(4).hex()}"
+
+
+def render_template(template_text: str, values: Mapping[str, Any]) -> str:
+    """Single-pass {{KEY}} substitution safe against literal braces in user content."""
+    def _replace(match: re.Match[str]) -> str:
+        key = match.group(1)
+        if key not in values:
+            raise KeyError(f"Missing template placeholder '{{{{{key}}}}}'")
+        return str(values[key])
+
+    return PLACEHOLDER_RE.sub(_replace, template_text)
+
+
+def normalize_model(value: str, source: str = "") -> str:
+    cleaned = str(value).strip().lower()
+    where = f" in {source}" if source else ""
+    if cleaned == "inherit":
+        return "inherit"
+    if cleaned in BLUEPRINT_TIERS or cleaned in LEGACY_MODEL_ALIAS_NAMES:
+        raise ValueError(
+            f"Invalid runtime model '{value}'{where}. Runtime roles require 'inherit' or an explicit "
+            f"model ID (symbolic tiers {list(BLUEPRINT_TIERS)} and legacy aliases "
+            f"{sorted(LEGACY_MODEL_ALIAS_NAMES)} are not allowed at runtime). "
+            f"Use 'set-model-pref' / 'model-prefs' to configure blueprint tier mappings."
+        )
+    if (
+        MODEL_ID_RE.match(cleaned)
+        and ".." not in cleaned
+        and "//" not in cleaned
+        and not cleaned.endswith("/")
+    ):
+        return cleaned
+    raise ValueError(
+        f"Invalid model '{value}'{where}. Must be 'inherit' or an explicit model ID "
+        f"matching {MODEL_ID_RE.pattern}."
+    )
+
+
+def resolve_opencode_model(model: str) -> Optional[Dict[str, str]]:
+    """Resolve a normalized ULTRON model string to an OpenCode {'providerID', 'modelID'} dict.
+
+    - 'inherit' returns None (omit model so OpenCode uses the server's opencode.json default).
+    - Explicit models must use 'provider/model' format (e.g. 'ollama/qwen3-coder:32b').
+    """
+    cleaned = normalize_model(model)
+    if cleaned == "inherit":
+        return None
+    if "/" not in cleaned:
+        raise ValueError(
+            f"OpenCode explicit model '{cleaned}' must be in 'provider/model' format "
+            f"(e.g. 'ollama/qwen3-coder:32b' or 'vllm/deepseek-r1-32b'), or 'inherit'."
+        )
+    provider_id, model_id = cleaned.split("/", 1)
+    if not provider_id or not model_id:
+        raise ValueError(
+            f"OpenCode explicit model '{cleaned}' must have non-empty provider and model IDs ('provider/model')."
+        )
+    return {"providerID": provider_id, "modelID": model_id}
+
+
+def resolve_antigravity_model(model: str) -> Optional[str]:
+    """Resolve a normalized runtime model for Antigravity `agentapi new-conversation`.
+
+    Returns None when `--model` should be omitted (inherit default model).
+    """
+    cleaned = normalize_model(model)
+    return None if cleaned == "inherit" else cleaned
+
+
+def resolve_pi_model(model: str) -> Optional[str]:
+    """Resolve a normalized ULTRON model string for Pi (`pi --model <pattern>`).
+
+    - 'inherit' returns None (omit --model so Pi uses its configured default).
+    - Explicit models (e.g. 'anthropic/claude-sonnet-4-5:high', 'sonnet:medium') pass through verbatim.
+    """
+    cleaned = normalize_model(model)
+    if cleaned == "inherit":
+        return None
+    return cleaned
+
+
+def resolve_dsh_model(model: str) -> Optional[Tuple[Optional[str], str]]:
+    """Resolve a normalized ULTRON model string for DeepSeekHarness (`--patch` model override).
+
+    Returns None for 'inherit', or (provider_or_none, model_id) for explicit overrides.
+    """
+    cleaned = normalize_model(model)
+    if cleaned == "inherit":
+        return None
+    if "/" in cleaned:
+        provider_id, model_id = cleaned.split("/", 1)
+        if not provider_id or not model_id:
+            raise ValueError(
+                f"DeepSeekHarness model '{cleaned}' must have non-empty provider and model IDs when using '/'."
+            )
+        return provider_id, model_id
+    return None, cleaned
+
+
+def resolve_codex_model(model: str) -> Optional[Tuple[str, Optional[str]]]:
+    """Resolve a normalized ULTRON model string for OpenAI Codex CLI (`-m <model>` + optional reasoning effort).
+
+    Supports optional ':<effort>' suffix where effort in {'low', 'medium', 'high', 'xhigh'}.
+    Returns None for 'inherit', or (model_id, reasoning_effort_or_none).
+    """
+    cleaned = normalize_model(model)
+    if cleaned == "inherit":
+        return None
+    if ":" in cleaned:
+        base, suffix = cleaned.rsplit(":", 1)
+        if suffix in CODEX_REASONING_EFFORTS and base:
+            return base, suffix
+    return cleaned, None
+
+
+def swarm_name_for(agent_id: str) -> str:
+    """Deterministically map an ULTRON agent_id to a valid Antigravity swarm roster name.
+
+    Swarm worker names must be lowercase, start with a letter or digit, be <= 24 chars of
+    [a-z0-9_-], and never be 'all', 'coordinator', or 'coordinator-*'.
+    ULTRON PRIME maps to 'coordinator' (the swarm coordinator handle).
+    """
+    if agent_id == PRIME_ID:
+        return "coordinator"
+    team_slug, role_slug = agent_id.split("/", 1)
+    base = f"{team_slug}-{role_slug}".lower()
+    if base in {"all", "coordinator"} or base.startswith("coordinator-"):
+        base = f"u-{base}"
+    if len(base) <= 24:
+        return base
+    digest = hashlib.sha256(agent_id.encode("utf-8")).hexdigest()[:4]
+    prefix = base[:19].rstrip("-_") or "u"
+    return f"{prefix}-{digest}"
+
+
+def with_role_context_import(charter_md: str) -> str:
+    if ROLE_CONTEXT_IMPORT in charter_md.splitlines():
+        return charter_md
+    return charter_md.rstrip("\n") + f"\n\n{ROLE_CONTEXT_IMPORT}\n"
+
+
+def without_role_context_import(charter_md: str) -> str:
+    return "\n".join(l for l in charter_md.splitlines() if l.strip() != ROLE_CONTEXT_IMPORT).rstrip()
+
+
+def session_name_for(agent_id: str) -> str:
+    team_slug, role_slug = agent_id.split("/", 1)
+    return f"ultron--{team_slug}--{role_slug}"
+
+
+def validate_slug(value: str, label: str = "slug") -> str:
+    cleaned = value.strip()
+    if not SLUG_RE.match(cleaned):
+        raise ValueError(
+            f"Invalid {label} '{value}'. Must match {SLUG_RE.pattern} (lowercase letters, digits, hyphens)."
+        )
+    if cleaned in RESERVED_SLUGS:
+        raise ValueError(f"Invalid {label} '{value}': '{cleaned}' is reserved.")
+    return cleaned
+
+
+def validate_role_slug(value: str) -> str:
+    cleaned = value.strip()
+    if not SLUG_RE.match(cleaned):
+        raise ValueError(
+            f"Invalid role '{value}'. Must match {SLUG_RE.pattern} (lowercase letters, digits, hyphens)."
+        )
+    if cleaned in {PRIME_ID, "prime", "teams", "roles", "workspace"}:
+        raise ValueError(f"Invalid role '{value}': '{cleaned}' is reserved.")
+    return cleaned
+
+
+def normalize_project_subpath(value: str) -> str:
+    cleaned = (value or "").strip()
+    if not cleaned:
+        return ""
+    if "\x00" in cleaned:
+        raise ValueError("Invalid project subpath: null byte not allowed.")
+    if not cleaned.replace("\\", "/").strip("/"):
+        return ""
+    if cleaned.startswith(("/", "~", "\\\\")) or (
+        len(cleaned) >= 2 and cleaned[1] == ":" and cleaned[0].isalpha()
+    ):
+        raise ValueError(
+            f"Invalid project subpath '{value}': must be relative to the repository root."
+        )
+    parts = [seg for seg in cleaned.replace("\\", "/").split("/") if seg]
+    for seg in parts:
+        if seg in (".", ".."):
+            raise ValueError(
+                f"Invalid project subpath '{value}': path traversal segment '{seg}' is not allowed."
+            )
+    return "/".join(parts)
+
+
+def normalize_agent_id(value: str) -> str:
+    cleaned = value.strip().lower()
+    if cleaned == PRIME_ID:
+        return PRIME_ID
+    if "/" not in cleaned:
+        raise ValueError(
+            f"Invalid agent_id '{value}'. Must be '{PRIME_ID}' or '<team-slug>/<role-slug>'."
+        )
+    parts = cleaned.split("/")
+    if len(parts) != 2 or not parts[0] or not parts[1]:
+        raise ValueError(
+            f"Invalid agent_id '{value}'. Must be '{PRIME_ID}' or '<team-slug>/<role-slug>'."
+        )
+    validate_slug(parts[0], "team slug")
+    validate_role_slug(parts[1])
+    return f"{parts[0]}/{parts[1]}"
+
+
+def detect_target_repo_guidelines(repo_abs: str | Path) -> Tuple[List[str], str]:
+    """Detect project-specific guideline files in the target repository root."""
+    path = Path(repo_abs)
+    if not path.is_dir():
+        return [], (
+            "  - **Project Guidelines:** None detected at repository root (`AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`). "
+            "Inspect `README.md` or repository docs for project conventions and commit standards."
+        )
+    found = [f for f in PROJECT_GUIDELINE_FILENAMES if (path / f).is_file()]
+    if found:
+        joined = ", ".join(f"`{f}`" for f in found)
+        note = (
+            f"  - **Project Guidelines Detected:** {joined} at `{path}`.\n"
+            f"  - **Mandatory Adherence:** You MUST read and strictly follow these developer guidelines for all coding conventions, "
+            f"commit cadences (e.g. frequent small commits), testing standards, and architectural invariants in this repository."
+        )
+    else:
+        note = (
+            "  - **Project Guidelines:** None detected at repository root (`AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`). "
+            "Inspect `README.md` or repository docs for project conventions and commit standards."
+        )
+    return found, note
