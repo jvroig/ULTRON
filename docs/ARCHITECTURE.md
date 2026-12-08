@@ -658,7 +658,7 @@ Passing `--verify` (default `--verify-timeout 5.0` seconds) snapshots baseline s
 `render-spawn`, `register-prime` and `activate-team` resolve the harness from `--harness`, then `$ULTRON_HARNESS`, then auto-detection (`$ANTIGRAVITY_AGENT` / `$ANTIGRAVITY_CONVERSATION_ID` ⇒ `antigravity`; `$CLAUDE_CODE_SESSION_ID` ⇒ `claude-code`; `$OPENCODE` / `$OPENCODE_SESSION_ID` ⇒ `opencode`; `$PI_CODING_AGENT_SESSION_DIR` / `$PI_CODING_AGENT_DIR` ⇒ `pi`; `$DSH_SESSION_ID` ⇒ `dsh`; `$CODEX_THREAD_ID` / `$CODEX_SANDBOX` ⇒ `codex`), then the harness Prime registered with. `spawn-team` resolves per-role `role.json` `harness` override → `team.json` `harness` → Prime's harness. `stop-team`, `liveness` and `doorbell` use the harness recorded per agent in `.runtime/sessions.json`.
 
 ### 8.2 Adapter Contract
-`HarnessAdapter` subclasses in `ultron/core/core.py`, registered in `HARNESS_ADAPTERS` (`antigravity`, `claude-code`, `opencode`, and `QueuedTurnAdapter` subclasses `pi`, `dsh`, `codex`), supply:
+`HarnessAdapter` subclasses in `ultron/core/adapters/` (`antigravity.py`, `claude_code.py`, `opencode.py`, and `QueuedTurnAdapter` subclasses in `queued_turn.py`, registered in `HARNESS_ADAPTERS` and re-exported by `ultron/core/core.py`), supply:
 
 | Member | Purpose |
 |---|---|
@@ -688,7 +688,9 @@ All harnesses render one template, `role_context.md.tmpl`, with harness placehol
 
 ## 9. Verification & Test Suite Architecture
 
-The ULTRON Core engine includes a comprehensive, automated test suite located at [`tests/test_ultron_core.py`](../tests/test_ultron_core.py).
+The ULTRON Core engine includes a comprehensive, automated test suite located at [`tests/test_ultron_core.py`](../tests/test_ultron_core.py), [`tests/test_ultron_web.py`](../tests/test_ultron_web.py), and [`tests/test_core_modularization.py`](../tests/test_core_modularization.py).
+
+For the internal pure-stdlib package layout (`ultron/core/`), dependency DAG, and facade invariants, see [`CORE_MODULARIZATION_SPEC.md`](CORE_MODULARIZATION_SPEC.md).
 
 ### Covered Invariants:
 1. **Zero-State Initialization:** Validates clean stats, zero teams, and `.gitattributes` presence.

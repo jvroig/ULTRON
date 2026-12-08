@@ -9,9 +9,28 @@
 ```text
 ultron/
 ├── core/
+│   ├── __init__.py              # Lightweight package marker (zero eager imports)
 │   ├── ULTRON_PRIME.md          # Boot persona & operational manual for ULTRON PRIME
 │   ├── README.md                # This reference guide
-│   ├── core.py                  # Org registry, Hive scaffolder, JSONL board CLI & harness adapters
+│   ├── core.py                  # Thin executable CLI entrypoint + backward-compatible import facade
+│   ├── constants.py             # Shared path roots, regexes, enums, env vars, and harness tool maps
+│   ├── fs_io.py                 # Atomic file writes, parent-dir fsync, and append-only JSONL helpers
+│   ├── utils.py                 # ID/time helpers, templating, model resolvers, and slug/path validation
+│   ├── formatters.py            # Human-readable CLI formatters and thread spill-rendering
+│   ├── turn_worker.py           # Queued-turn background worker, flock serializer, and queue watcher
+│   ├── adapters/                # Harness adapter subpackage (base, antigravity, claude_code, opencode, queued_turn)
+│   ├── state.py                 # State paths, locking, sessions.json R/W, and Hive scanner
+│   ├── projects.py              # Project catalog CRUD, hierarchy, and relationships
+│   ├── blueprints.py            # Team blueprint discovery, loading, and saving
+│   ├── model_prefs.py           # Per-harness tier defaults and provider catalog
+│   ├── worktrees.py             # Git worktree planning, provisioning, rollback, and teardown
+│   ├── teams.py                 # Team/role creation, configuration, campaign status, and directory
+│   ├── lifecycle.py             # Spawn rendering, activation, spawn/stop, liveness, and doorbell
+│   ├── board.py                 # Append-only JSONL message board, visibility, digest, and search
+│   ├── decisions.py             # Append-only JSONL Prime Decisions log and review workflow
+│   ├── engine.py                # UltronCore domain mixin composition, verify(), and get_stats()
+│   ├── cli_parser.py            # CLI argument parser, help footer, and --skill quick-reference
+│   ├── cli.py                   # CLI command dispatcher (lazy-imports web.py on `ui`)
 │   ├── web.py                   # Read-only Mission Control stdlib HTTP server & ETag API
 │   ├── web/                     # Offline SPA (`index.html`, `tokens.css`, `styles.css`, `sprites.js`, `app.js`)
 │   ├── .gitignore               # Ignores ephemeral .runtime/ session bindings & lockfiles

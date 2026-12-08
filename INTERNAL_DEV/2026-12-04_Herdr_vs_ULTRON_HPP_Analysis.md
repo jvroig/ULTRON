@@ -162,8 +162,8 @@ Prioritized by impact and architectural fit:
 
 ### P2 — Nice-to-Have / Housekeeping
 
-6. **Close ULTRON's Documentation Drift (`[DONE]`) & Modularize `core.py` (Pending)**
-   - **ULTRON / HPP Fit:** Update `README.md`, `docs/ARCHITECTURE.md`, and `ultron/core/ULTRON_PRIME.md` to match the 6 implemented harnesses in `core.py:2390-2400` and `docs/HARNESSES.md:145` (currently stale at 2–3 harnesses). Over time, splitting the ~7,980-line `core.py` into a `ultron/core/` package (keeping `python3 ultron/core/core.py` as a thin entrypoint) will match `herdr`'s clean modular separation (`src/api/`, `src/detect/`, `src/persist/`, `src/worktree.rs`) without breaking zero-dependency stdlib portability.
+6. **Close ULTRON's Documentation Drift (`[DONE]`) & Modularize `core.py` (`[DONE]`)**
+   - **ULTRON / HPP Fit:** Update `README.md`, `docs/ARCHITECTURE.md`, and `ultron/core/ULTRON_PRIME.md` to match the 6 implemented harnesses in `core.py` and `docs/HARNESSES.md:145`. `ultron/core/core.py` has now been modularized into a clean, acyclic pure-Python 3.10+ stdlib package under `ultron/core/` (`constants.py`, `fs_io.py`, `utils.py`, `formatters.py`, `turn_worker.py`, `adapters/{__init__,base,antigravity,claude_code,opencode,queued_turn}.py`, `state.py`, `projects.py`, `blueprints.py`, `model_prefs.py`, `worktrees.py`, `teams.py`, `lifecycle.py`, `board.py`, `decisions.py`, `engine.py`, `cli_parser.py`, `cli.py`), retaining `ultron/core/core.py` (~180 lines) as a thin executable entrypoint and 100% backward-compatible import facade (verified at **147 passing tests** under `python3 -W error -m unittest discover -s tests`).
 
 ---
 
