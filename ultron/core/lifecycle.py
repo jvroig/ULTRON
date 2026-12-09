@@ -85,22 +85,7 @@ class LifecycleMixin:
             )
             projects_by_slug = self._scan_projects_unlocked(teams_by_slug)
             bound_proj = projects_by_slug.get(team.get("project") or "")
-            proj_lineage = set(bound_proj["lineage"]) if bound_proj else set()
-            team_lineage_set = set(lineage_slugs)
-            all_decisions = self._load_all_decisions_unlocked()
-            relevant_decisions = [
-                d
-                for d in all_decisions
-                if d["review_status"] != "overruled"
-                and (
-                    d["scope"] == "global"
-                    or (d["scope"] == "project" and d["project_slug"] in proj_lineage)
-                    or (d["scope"] == "team" and d["team_slug"] in team_lineage_set)
-                )
-            ]
-            project_decisions_block = self._format_spawn_context_block(
-                bound_proj, relevant_decisions
-            )
+            project_context_block = self._format_project_context_block(bound_proj)
 
         specs: List[Dict[str, Any]] = []
 
@@ -122,7 +107,8 @@ class LifecycleMixin:
                     f"- **Report & Escalate UP to your superior:** query `directory {aid}`, or escalate to `{PRIME_ID}` if disabled.\n"
                     f"- **Orchestrate Within Your Team:** discover active teammates with `directory --team {clean_team}`.\n"
                     f"- **Cross-Team & Hierarchy Routing:** Doorbell any other team's lead directly. Reach another team's specialists through their lead. Find owners with `directory --owns <text>`. Query `directory` each time you route; never rely on an earlier answer.\n"
-                    f"- **Cross-Team Board Rule:** Use `--visibility team --team {clean_team} --with-team <other-team>` for parent/child handoffs."
+                    f"- **Cross-Team Board Rule:** Use `--visibility team --team {clean_team} --with-team <other-team>` for parent/child handoffs.\n"
+                    f"- **Context Curation:** When scoping a new mission thread for your team (or delegating to a child Lead), pass down applicable constraints/IDs from your superior and do a quick targeted check (`decisions --project <slug> --list-tags`, `decisions --scope global --list-tags`, `list --as {aid} --visibility team --list-tags`, or `search`) for the mission topic — include only the relevant constraints or IDs in the task brief (orient, do not dump)."
                 )
             else:
                 routing_summary = (
@@ -152,7 +138,7 @@ class LifecycleMixin:
                 "role_workspace_rel": role_ws_rel,
                 "role_charter": role_charter,
                 "inherited_charters": inherited_charters,
-                "project_decisions_block": project_decisions_block,
+                "project_context_block": project_context_block,
                 "routing_summary": routing_summary,
                 "read_only": not bool(r["write_tools"]),
                 "target_repo": effective_target_repo,

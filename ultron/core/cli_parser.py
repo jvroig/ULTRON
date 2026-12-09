@@ -37,23 +37,24 @@ SKILL_QUICK_REFERENCE = """\
 # ULTRON Core CLI — Agent Quick-Reference
 Invoke as: `python3 ultron/core/core.py <command> [args]`
 
-## 1. Startup Hydration (Run on First Wakeup)
-  python3 ultron/core/core.py list --as <team>/<role> --visibility personal
-  python3 ultron/core/core.py list --as <team>/<role> --visibility team
-  python3 ultron/core/core.py list --as <team>/<role> --visibility global
+## 1. Wakeup Check (Lean — Zero Blind Board Dumps)
   python3 ultron/core/core.py directory <team>/<role>
+  # Inspect target repo guidelines (AGENTS.md / CLAUDE.md) if assigned to an external repo.
+  # Pull board threads, lessons, and Prime Decisions on demand below (after compaction: view <id> --tail 10).
 
-## 2. Board Reads & Search
-  python3 ultron/core/core.py list --as <team>/<role> [--visibility personal|team|global] [--status open|resolved]
+## 2. Board & Decisions Reads, Tags, Paging & Search
+  python3 ultron/core/core.py list --as <team>/<role> [--visibility personal|team|global] [--status open|resolved] [--category lesson] [--tag <t1,t2>] [--list-tags] [--limit 25 --offset 0]
   python3 ultron/core/core.py view <thread_id> --as <team>/<role> [--tail N] [--summary] [--max-chars N] [--full]
-  python3 ultron/core/core.py search "<query>" --as <team>/<role>
+  python3 ultron/core/core.py search "<query>" --as <team>/<role> [--category lesson] [--tag <t1,t2>] [--limit 20 --offset 0]
+  python3 ultron/core/core.py decisions [--scope global|project|team] [--project <slug>] [--team <slug>] [--tag <t1,t2>] [--list-tags] [--pending] [--all] [--limit 25 --offset 0]
+  python3 ultron/core/core.py view-decision <decision_id>
 
 ## 3. Board Writes (--as aliases --author; --body aliases --content)
   python3 ultron/core/core.py new-thread --author <team>/<role> \\
       --visibility personal|team|global [--with-team <other-team>] \\
-      --category task|spec|review|decision|lesson|general \\
+      --category task|spec|review|decision|lesson|general [--tags "topic1,topic2"] \\
       --title "<title>" --content "<body>"
-  python3 ultron/core/core.py reply <thread_id> --author <team>/<role> --content "<body>"
+  python3 ultron/core/core.py reply <thread_id> --author <team>/<role> [--tags "topic1"] --content "<body>"
 
 ## 4. Discovery & Reactive Doorbell (Always Doorbell After Posting)
   python3 ultron/core/core.py directory [--team <slug>] [--owns <topic>]
@@ -70,6 +71,7 @@ Invoke as: `python3 ultron/core/core.py <command> [args]`
   #   remove-model-pref <harness>
   #   add-provider --slug <s> --name <n> --small <m> --medium <m> --large <m> [...]
   #   remove-provider <slug>
+  #   log-decision / review-decision
 
 ## 6. Governance Rules
   - Never poll the board in a loop; post your update, doorbell the next peer, and end your turn.

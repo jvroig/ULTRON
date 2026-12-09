@@ -1220,30 +1220,32 @@ class UltronCoreTestCase(unittest.TestCase):
         )
         self.core.review_decision(d_overruled["id"], "overruled", notes="Never skip QA.")
 
-        # 3. Role context hydration injects project & active/pending/needs_improvement decisions (excluding overruled), cleanly before Charters
+        # 3. Role context renders static Project Context metadata only (no forced Prime Decisions injection), cleanly before Charters
         specs_sub = self.core.render_spawn("subapp-dev", harness="antigravity")
         prompt_sub = specs_sub[0]["role_context"]
-        self.assertIn("## Project & Prime Decisions Context", prompt_sub)
+        self.assertIn("## Project Context", prompt_sub)
+        self.assertNotIn("## Project & Prime Decisions Context", prompt_sub)
         self.assertIn("Assigned Project:** `subapp` (Subapp) — `~/Dev/suite/subapp`", prompt_sub)
-        self.assertIn("Zero third-party deps", prompt_sub)
-        self.assertIn("Store visual tokens and 48dp touch metrics in tokens.json.", prompt_sub)
-        self.assertIn("Keep S22 smoke test", prompt_sub)
-        self.assertIn("Record frametime benchmark too.", prompt_sub)
+        self.assertNotIn("Zero third-party deps", prompt_sub)
+        self.assertNotIn("Store visual tokens and 48dp touch metrics in tokens.json.", prompt_sub)
+        self.assertNotIn("Keep S22 smoke test", prompt_sub)
+        self.assertNotIn("Record frametime benchmark too.", prompt_sub)
         self.assertNotIn("Skip QA gate", prompt_sub)
-        # Ensure ## Chain-of-Command & Doorbell Rules bullets stayed intact before ## Project & Prime Decisions Context
+        # Ensure ## Chain-of-Command & Doorbell Rules bullets stayed intact before ## Project Context
         self.assertLess(
             prompt_sub.index("The ULTRON Board Visibility Discipline"),
-            prompt_sub.index("## Project & Prime Decisions Context"),
+            prompt_sub.index("## Project Context"),
         )
         self.assertLess(
-            prompt_sub.index("## Project & Prime Decisions Context"),
+            prompt_sub.index("## Project Context"),
             prompt_sub.index("## Inherited Team & Ancestor Charters"),
         )
 
-        # Unrelated team sees global decisions, not subapp/suite decisions
+        # Unrelated team without bound project has no ## Project Context block and no forced global decisions
         cc_other = self.core.render_spawn("other-team", harness="claude-code")
         ctx_other = cc_other[0]["role_context"]
-        self.assertIn("Zero third-party deps", ctx_other)
+        self.assertNotIn("## Project Context", ctx_other)
+        self.assertNotIn("Zero third-party deps", ctx_other)
         self.assertNotIn("Store visual tokens", ctx_other)
 
         # verify() passes and reports decision count & union merge attribute
@@ -1251,7 +1253,7 @@ class UltronCoreTestCase(unittest.TestCase):
         self.assertTrue(ver["ok"])
         self.assertEqual(ver["decisions"], 4)
 
-        # Role shell cannot call log-decision or review-decision, can read decisions
+        # Role shell cannot call log-decision or review-decision, can read active decisions on demand (hides overruled unless --all)
         role_env = {"ULTRON_AGENT_ID": "subapp-dev/lead"}
         denied = self.run_cli(
             "log-decision", "--title", "Rogue", "--decision", "Nope", env_extra=role_env
@@ -1260,6 +1262,10 @@ class UltronCoreTestCase(unittest.TestCase):
         self.assertIn("ultron-prime only", denied.stderr)
         allowed = self.run_cli("decisions", "--json", env_extra=role_env)
         self.assertEqual(allowed.returncode, 0, msg=allowed.stderr)
+        self.assertEqual(len(json.loads(allowed.stdout)), 3)
+        allowed_all = self.run_cli("decisions", "--all", "--json", env_extra=role_env)
+        self.assertEqual(allowed_all.returncode, 0, msg=allowed_all.stderr)
+        self.assertEqual(len(json.loads(allowed_all.stdout)), 4)
 
     def test_tier2_audit_regression_edge_cases(self) -> None:
         # 1. Windows UNC, tilde, and drive-letter subpaths must be rejected while '\apps\' normalizes per spec
@@ -1401,9 +1407,11 @@ class UltronCoreTestCase(unittest.TestCase):
         self.assertEqual(len(self.core.list_decisions(scope="project")), 1)
         self.assertEqual(self.core.list_threads(show_all=True, limit=0), [])
 
+        # Neither parent-team nor project decisions are force-injected; roles query them on demand
         d_child_ctx = self.core.render_spawn("d-child", harness="claude-code")[0]["role_context"]
-        self.assertIn("Use strict typed DTOs between p-parent and d-child.", d_child_ctx)
+        self.assertNotIn("Use strict typed DTOs between p-parent and d-child.", d_child_ctx)
         self.assertNotIn("All p1 repos run pytest -q.", d_child_ctx)
+        self.assertEqual(len(self.core.list_decisions(team_slug="p-parent")), 1)
 
         # Short-ID ambiguity raises ValueError
         dup_path = self.root / "ultron/core/decisions/d-20261118-deadbeef.jsonl"
@@ -2673,16 +2681,29 @@ class DirectoryAndBoardUseTestCase(unittest.TestCase):
         self.assertTrue(entry["fallback_to_prime"])
         self.assertEqual(entry["prime_fallback"]["conversation_id"], "uuid-prime-live")
 
-    def test_startup_step_reads_global_threads(self) -> None:
+    def test_wakeup_check_is_pull_on_demand(self) -> None:
         self.core.create_team(slug="sample", name="Sample", mission="Sample mission")
-        # Check rendered startup prompt across all harnesses
-        for harness in ("antigravity", "claude-code", "opencode"):
-            specs = self.core.render_spawn("sample", harness=harness)
-            for sp in specs:
-                prompt_to_check = sp.get("role_context") or sp.get("define_subagent", {}).get("SystemPrompt", "")
-                self.assertIn("list --as sample/lead --visibility global\n", prompt_to_check)
-                self.assertNotIn("--status open", prompt_to_check)
-                self.assertIn("directory sample/lead", prompt_to_check)
+        self.core.add_role(team_slug="sample", role="dev", title="Dev", responsibilities="Build")
+        for harness in ("antigravity", "claude-code", "opencode", "pi", "dsh", "codex"):
+            with self.subTest(harness=harness):
+                specs = self.core.render_spawn("sample", harness=harness)
+                by_role = {sp["role"]: sp for sp in specs}
+                for r_slug, sp in by_role.items():
+                    prompt_to_check = sp.get("role_context") or sp.get("define_subagent", {}).get("SystemPrompt", "")
+                    boot_prompt = sp.get("initial_prompt") or sp.get("boot_prompt") or ""
+                    self.assertIn("## Wakeup Check", prompt_to_check)
+                    self.assertIn("directory sample/" + r_slug, prompt_to_check)
+                    self.assertIn("--list-tags", prompt_to_check)
+                    self.assertIn("--tail 10", prompt_to_check)
+                    self.assertIn("--offset", prompt_to_check)
+                    self.assertNotIn("Mandatory Startup Hydration", prompt_to_check)
+                    self.assertNotIn(f"list --as sample/{r_slug} --visibility global\n", prompt_to_check)
+                    self.assertNotIn("Mandatory Startup Hydration", boot_prompt)
+                    self.assertNotIn("--visibility personal|team|global", boot_prompt)
+                lead_ctx = by_role["lead"]["role_context"]
+                dev_ctx = by_role["dev"]["role_context"]
+                self.assertIn("Context Curation", lead_ctx)
+                self.assertNotIn("Context Curation", dev_ctx)
 
     def test_respawn_keeps_campaign_active(self) -> None:
         self.core.register_prime("uuid-prime")

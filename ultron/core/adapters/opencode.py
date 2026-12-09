@@ -436,8 +436,8 @@ class OpenCodeAdapter(HarnessAdapter):
         role_context = self.render_role_context(core, ctx)
         role_context_path = str(role_dir / ROLE_CONTEXT_FILENAME)
         boot_prompt = (
-            f"Boot sequence for `{aid}` ({r['title']}): run the Mandatory Startup Hydration "
-            f"commands from your role context (`{role_context_path}`).\n"
+            f"Boot sequence for `{aid}` ({r['title']}): run the Wakeup Check "
+            f"from your role context (`{role_context_path}`).\n"
         )
         if ctx["mission_brief"]:
             boot_prompt += f"Initial directive: {ctx['mission_brief']}\n"

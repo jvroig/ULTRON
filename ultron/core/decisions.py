@@ -1,10 +1,10 @@
-"""Append-only JSONL Prime Decisions log, review workflow, and spawn injection."""
+"""Append-only JSONL Prime Decisions log and review workflow."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .constants import (
     PRIME_ID,
@@ -29,47 +29,6 @@ from .utils import (
 
 class DecisionsMixin:
     """Prime decision logging and review methods for UltronCore."""
-
-    @staticmethod
-    def _format_spawn_context_block(
-        bound_project: Optional[Mapping[str, Any]],
-        decisions: List[Dict[str, Any]],
-    ) -> str:
-        if not bound_project and not decisions:
-            return ""
-        lines: List[str] = ["\n---\n\n## Project & Prime Decisions Context"]
-        if bound_project:
-            lines.append(
-                f"- **Assigned Project:** `{bound_project['slug']}` ({bound_project['name']})"
-                + (
-                    f" — `{bound_project['effective_target_path']}`"
-                    if bound_project.get("effective_target_path")
-                    else ""
-                )
-            )
-            if bound_project.get("parent_project"):
-                lines.append(
-                    f"- **Project Lineage:** `{' -> '.join(bound_project.get('lineage', []))}`"
-                )
-            if bound_project.get("relationships"):
-                rels = ", ".join(
-                    f"{r['relation']}:{r['target']}" for r in bound_project["relationships"]
-                )
-                lines.append(f"- **Project Relationships:** {rels}")
-        if decisions:
-            lines.append("- **Active Prime Decisions (User-Guided & Autonomous Rulings):**")
-            for d in decisions:
-                scope_label = d["scope"]
-                if d["scope"] == "project" and d.get("project_slug"):
-                    scope_label = f"project:{d['project_slug']}"
-                elif d["scope"] == "team" and d.get("team_slug"):
-                    scope_label = f"team:{d['team_slug']}"
-                lines.append(
-                    f"  - `[{d['id']}]` **{d['title']}** ({scope_label} | {d['origin']} | `{d['review_status']}`): {d['decision']}"
-                )
-                if d.get("latest_review_notes") and d["review_status"] == "needs_improvement":
-                    lines.append(f"    - *Review Note:* {d['latest_review_notes']}")
-        return "\n".join(lines)
 
     def _ensure_decisions_dir_unlocked(self) -> None:
         self.decisions_dir.mkdir(parents=True, exist_ok=True)

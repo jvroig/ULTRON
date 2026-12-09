@@ -404,8 +404,8 @@ class ClaudeCodeAdapter(HarnessAdapter):
         session_name = session_name_for(aid)
         role_context = self.render_role_context(core, ctx)
         boot_prompt = (
-            f"Boot sequence for `{aid}` ({r['title']}): run the Mandatory Startup Hydration "
-            f"commands from your role context.\n"
+            f"Boot sequence for `{aid}` ({r['title']}): run the Wakeup Check "
+            f"from your role context.\n"
         )
         if ctx["mission_brief"]:
             boot_prompt += f"Initial directive: {ctx['mission_brief']}\n"

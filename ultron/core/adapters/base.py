@@ -133,7 +133,7 @@ class HarnessAdapter:
                 "DOORBELL_CALL": self.doorbell_call_for(core, ctx),
                 "TOOL_DOORBELL": self.tools["doorbell"],
                 "CRON_TOOL": self.cron_tool,
-                "PROJECT_DECISIONS_BLOCK": ctx.get("project_decisions_block", ""),
+                "PROJECT_CONTEXT_BLOCK": ctx.get("project_context_block", ""),
                 "CHARTERS_BLOCK": self.charters_block(ctx),
             },
         )

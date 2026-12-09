@@ -15,6 +15,32 @@ from .utils import normalize_project_subpath, now_iso, validate_slug
 class ProjectsMixin:
     """Project catalog management methods for UltronCore."""
 
+    @staticmethod
+    def _format_project_context_block(
+        bound_project: Optional[Mapping[str, Any]],
+    ) -> str:
+        if not bound_project:
+            return ""
+        lines: List[str] = ["\n---\n\n## Project Context"]
+        lines.append(
+            f"- **Assigned Project:** `{bound_project['slug']}` ({bound_project['name']})"
+            + (
+                f" — `{bound_project['effective_target_path']}`"
+                if bound_project.get("effective_target_path")
+                else ""
+            )
+        )
+        if bound_project.get("parent_project"):
+            lines.append(
+                f"- **Project Lineage:** `{' -> '.join(bound_project.get('lineage', []))}`"
+            )
+        if bound_project.get("relationships"):
+            rels = ", ".join(
+                f"{r['relation']}:{r['target']}" for r in bound_project["relationships"]
+            )
+            lines.append(f"- **Project Relationships:** {rels}")
+        return "\n".join(lines)
+
     def _scan_projects_unlocked(
         self, teams_by_slug: Optional[Mapping[str, Dict[str, Any]]] = None
     ) -> Dict[str, Dict[str, Any]]:

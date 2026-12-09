@@ -312,8 +312,8 @@ class AntigravityAdapter(HarnessAdapter):
 
         prompt_lines = [
             f"ULTRON role assignment: `{aid}` ({r['title']}, team `{clean_team}`).",
-            f"1. IMMEDIATELY call `read_file` on `{role_context_path}` to load your full role charter, inherited charters, project decisions, and routing rules before doing anything else.",
-            f"2. Run your startup hydration commands (`python3 ultron/core/core.py list --as {aid} --visibility personal`, `--visibility team`, `--visibility global`, and `directory {aid}`).",
+            f"1. IMMEDIATELY call `read_file` on `{role_context_path}` to load your full role charter, inherited charters, project context, and routing rules before doing anything else.",
+            f"2. Run your Wakeup Check (`python3 ultron/core/core.py directory {aid}`, and inspect target repo guidelines if applicable).",
             "3. Hard governance rule: Only ULTRON PRIME spawns or stops agents — NEVER spawn subagents or swarm workers.",
         ]
         if repo_abs:
