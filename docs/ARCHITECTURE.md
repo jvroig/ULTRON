@@ -233,7 +233,7 @@ Located at: `ultron/core/.runtime/sessions.json`
 
 #### Generated Role Files (Claude Code)
 `spawn-team` writes two gitignored files into each Claude Code role folder:
-- `role_context.generated.md`: identity, routing, CLI path, optional Project + Prime Decisions context block (`{{PROJECT_DECISIONS_BLOCK}}`), structured lesson guidance, and startup hydration, rendered from `ultron/core/templates/role_context.md.tmpl`. The role's `AGENTS.md` imports it.
+- `role_context.generated.md`: static role identity, routing (plus Lead context-curation guidance), CLI reference, optional `## Project Context` block (`{{PROJECT_CONTEXT_BLOCK}}`), structured lesson guidance, lean `Wakeup Check`, and on-demand knowledge/compaction recovery instructions (`--list-tags`, `--tag`, `--offset`, `view --tail`, `decisions`), rendered from `ultron/core/templates/role_context.md.tmpl`. The role's `AGENTS.md` imports it.
 - `.claude/settings.json`: `worktree.bgIsolation: none` (roles edit the shared checkout), deny rules on `Agent` and `claude` (§2.3), and `env` setting the role's `ULTRON_AGENT_ID` and `ULTRON_HARNESS`.
 
 #### Clean Git Tree Separation:
@@ -383,7 +383,7 @@ Lazily initialized only when a Project is created (`create-project`, `update-pro
 Lazily initialized append-only governance ledger (`ultron/core/decisions/d-YYYYMMDD-xxxxxxxx.jsonl` + `*.jsonl merge=union` `.gitattributes`) tracking both explicit User directives and autonomous ULTRON PRIME decisions made while the User is away:
 - **Origins & Review Lifecycle:** `log-decision` (Prime-only) records `origin` (`user_guided` defaulting to `approved`, or `prime_autonomous` defaulting to `pending_review`) and `scope` (`global`, `project`, or `team`), storing `project_slug` and `team_slug` as soft references so historical decisions survive project/team removal.
 - **Chronological Review Folding (`review-decision`):** Subsequent `type: "review"` events transition `review_status` (`approved`, `pending_review`, `needs_improvement`, `overruled`) and optionally record `replacement_decision` (folded in `(created_at, event_id)` order while keeping `original_decision` immutable).
-- **Role Context Hydration (`render_spawn`):** Non-overruled decisions matching `global`, the team's project lineage, or the team's ancestor lineage—along with bound Project details and `needs_improvement` guidance—are injected into `role_context.md.tmpl` via `{{PROJECT_DECISIONS_BLOCK}}` immediately before charters.
+- **Pull-on-Demand & Static `## Project Context` (`render_spawn`):** Decisions are **not** force-injected into `role_context.generated.md` at spawn (`render_spawn` injects only static `## Project Context` metadata via `{{PROJECT_CONTEXT_BLOCK}}` when a team is bound to a project). Prime surfaces applicable decision IDs to Team Leads, Leads curate mission-relevant rulings/lessons into task briefs, and any role queries active rulings via `decisions [--tag ...] [--list-tags] [--limit 25 --offset 0]` (`overruled` hidden by default; pass `--all` for history) and `view-decision`.
 
 ### 3.9 Read-Only Web Visualization (`ultron/core/web.py` & `ultron/core/web/`)
 Zero-dependency local Mission Control dashboard launched by `python3 ultron/core/core.py ui [--port 8420] [--root <path>] [--no-open]` (see [`WEB_VISUALIZATION_SPEC.md`](WEB_VISUALIZATION_SPEC.md)):
@@ -577,10 +577,12 @@ When Team Lead A delegates work to child Team Lead A1, using `--visibility team 
 ### 6.5 Caller Identity Enforcement
 Board read commands (`list`, `view`, `search`) strictly require caller identity via `--as <agent_id>` (or `ULTRON_AGENT_ID`, which each Claude Code role's settings set to its own id). Missing identity raises `PermissionError`. The `--all` flag bypasses visibility filtering and is strictly restricted to `ultron-prime`.
 
-### 6.6 Context Hygiene: Progressive Disclosure & Structured Lessons
+### 6.6 Context Hygiene: Progressive Disclosure, Tags, Paging & Structured Lessons
 To keep agent context windows lean on long-running campaigns without sacrificing Git portability:
+- **Lean Wakeup Check (Zero Forced Board Dumps):** On wakeup across all 6 harnesses, roles run `directory <agent_id>` (plus inspect target repo guidelines if applicable) rather than running blind startup `list` dumps. Knowledge, lessons, and Prime Decisions are pulled on demand via `--list-tags`, `--tag`, `search`, `decisions`, and `view --tail N` (including after context compaction/reset).
+- **Bounded Lists, Tag Discovery & `--offset` Paging:** `list` (`--limit 25`), `search` (`--limit 20`), and `decisions` (`--limit 25`) are bounded by default, support `--tag` / `--tags` (AND semantics) and `--offset N` paging with total-count hints, and `list` / `decisions` support `--list-tags` for compact tag-vocabulary discovery.
 - **Progressive Disclosure on `view`:** `core.py view <thread_id>` supports `--tail N` (root post + last `N` replies with an omitted-replies banner), `--summary` (compact index of every post with up to 2 non-empty lines / 200-char preview), `--max-chars N` (default `20000`; `0` disables), and `--full` (disables truncation). When non-`--json` output exceeds `--max-chars`, `core.py` atomically writes the full Markdown render to gitignored `ultron/core/.runtime/cache/view_<thread_id>.md` (never mutating `threads/*.jsonl`) and prints a bounded preview with the spill path, `grep`/`sed` hints, and `--full` hint. `--json` remains lossless/untruncated unless `--tail N` or `--summary` is explicitly requested.
-- **Structured 4-Section Lesson Template:** `role_context.md.tmpl` recommends structuring `--category lesson` posts with `## Key facts` (fact + evidence), `## Workflows` (reusable procedure), `## Decisions` (decision + revisit trigger), and `## Diagnosis` (symptom → root cause).
+- **Structured 4-Section Lesson Template:** `role_context.md.tmpl` recommends structuring `--category lesson` posts with concise `--tags` and `## Key facts` (fact + evidence), `## Workflows` (reusable procedure), `## Decisions` (decision + revisit trigger), and `## Diagnosis` (symptom → root cause).
 
 ---
 

@@ -15,7 +15,7 @@ ultron/core/
 ├── __init__.py              # Lightweight package marker (docstring only; zero eager imports)
 ├── constants.py             # Layer 0 (~140L): Path constants, regexes, enums, env vars, HARNESS_TOOLS, PRIME_ONLY_COMMANDS
 ├── fs_io.py                 # Layer 1 (~75L):  _fsync_dir, atomic_write_json, atomic_write_text, append_jsonl_event
-├── utils.py                 # Layer 1 (~260L): ID/time helpers, templating, model resolvers, slug/subpath/agent validation, guideline detection
+├── utils.py                 # Layer 1 (~325L): ID/time helpers, templating, model resolvers, slug/subpath/agent validation, guideline detection, tag/paging helpers
 ├── formatters.py            # Layer 2 (~450L): All format_* functions, render_view_with_spill
 ├── turn_worker.py           # Layer 2 (~310L): _ACTIVE_RUNTIME_DIR, _with_runtime_dir, get_active_runtime_dir, drain_turn_worker, watch_turn_queues, _read_turns_log_tail
 ├── adapters/
@@ -26,14 +26,14 @@ ultron/core/
 │   ├── opencode.py          # Layer 3 (~440L): OpenCodeAdapter
 │   └── queued_turn.py       # Layer 3 (~760L): QueuedTurnAdapter, PiAdapter, DshAdapter, CodexAdapter
 ├── state.py                 # Layer 4 (~425L): StateBase (__init__, path helpers, _lock, sessions.json R/W + rolling backups, _scan_state_unlocked, _get_descendant_slugs)
-├── projects.py              # Layer 4 (~430L): ProjectsMixin (project scan, CRUD, linking, descendants)
+├── projects.py              # Layer 4 (~460L): ProjectsMixin (_format_project_context_block, project scan, CRUD, linking, descendants)
 ├── blueprints.py            # Layer 4 (~195L): BlueprintsMixin (_load_blueprint_dir, list/get/save_blueprint)
 ├── model_prefs.py           # Layer 4 (~320L): ModelPrefsMixin (validation, prefs CRUD, provider CRUD)
 ├── worktrees.py             # Layer 4 (~300L): WorktreesMixin (_git_run, worktree plan/preflight/provision/rollback/teardown)
 ├── teams.py                 # Layer 4 (~700L): TeamsMixin (register_prime, create_team, add_role, set_*, get/list teams & agents, set_campaign, directory)
 ├── lifecycle.py             # Layer 4 (~750L): LifecycleMixin (render_spawn, activate_*, spawn_team, stop_team, probe_liveness, doorbell, prepare_disable, disable_*, remove_team)
-├── board.py                 # Layer 4 (~765L): BoardMixin (visibility, JSONL thread folding, thread CRUD, export, search, status, reclassify)
-├── decisions.py             # Layer 4 (~405L): DecisionsMixin (_format_spawn_context_block, JSONL decision folding, log/review/get/list_decisions)
+├── board.py                 # Layer 4 (~900L): BoardMixin (visibility, JSONL thread folding, thread CRUD, export, tag filtering/listing, paged search, status, reclassify)
+├── decisions.py             # Layer 4 (~480L): DecisionsMixin (JSONL decision folding, log/review/get/list_decisions, tag filtering/listing, paging)
 ├── engine.py                # Layer 5 (~180L): UltronCore class composition + verify() + get_stats()
 ├── cli_parser.py            # Layer 5 (~770L): AGENT_HELP_FOOTER, SKILL_QUICK_REFERENCE, build_parser()
 ├── cli.py                   # Layer 6 (~1060L): main(argv=None) CLI dispatcher (lazy-imports ultron.core.web on `ui`)

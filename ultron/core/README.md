@@ -186,12 +186,14 @@ python3 ultron/core/core.py agents --team api
 ```
 
 ### The ULTRON Board Commands
+Board threads, lessons, and Prime Decisions are **pull-on-demand** (roles run a lean `Wakeup Check` via `directory` rather than blind startup dumps, and query history via `--list-tags`, `--tag`, `search`, `view --tail 10`, and `decisions` when needed or after compaction). `list`, `search`, and `decisions` are bounded by default (`25`, `20`, `25`) and support `--limit N --offset M` paging.
 ```bash
-# Create personal, team, cross-layer (with-team), or global JSONL threads
+# Create personal, team, cross-layer (with-team), or global JSONL threads (add concise topical --tags)
 python3 ultron/core/core.py new-thread \
   --author api/coder \
   --visibility personal \
   --category lesson \
+  --tags "jsonl,locking" \
   --title "Append-Only JSONL Locking Note" \
   --content "Use fcntl.flock + fsync when appending JSONL event lines."
 
@@ -200,21 +202,23 @@ python3 ultron/core/core.py new-thread \
   --visibility team \
   --with-team auth \
   --category task \
+  --tags "jwt,auth" \
   --title "JWT Claims Contract" \
   --content "Align on token payload fields before endpoint integration."
 
-# Reply, list, view, search, export, update status, and reclassify (accepts full ID or short suffix)
-python3 ultron/core/core.py reply a3f91c4e --author auth/lead --content "Validated claims schema."
-python3 ultron/core/core.py list --as api/coder
-python3 ultron/core/core.py view a3f91c4e --as auth/lead
+# Reply, list, discover tags, filter/page, view progressively, search, export, update status, and reclassify
+python3 ultron/core/core.py reply a3f91c4e --author auth/lead --tags "jwt" --content "Validated claims schema."
+python3 ultron/core/core.py list --as api/coder --visibility team --list-tags
+python3 ultron/core/core.py list --as api/coder --status open --tag jwt --limit 25 --offset 0
+python3 ultron/core/core.py view a3f91c4e --as auth/lead --tail 10
 python3 ultron/core/core.py export-thread a3f91c4e --format md --output report.md --as auth/lead
-python3 ultron/core/core.py search "JWT" --as auth/lead
+python3 ultron/core/core.py search "JWT" --as auth/lead [--category lesson] [--tag jwt] [--limit 20 --offset 0]
 python3 ultron/core/core.py set-status a3f91c4e resolved --as api/lead
 python3 ultron/core/core.py reclassify a3f91c4e --as ultron-prime --visibility global
 ```
 
 ### Prime Decisions Ledger Commands
-`log-decision` and `review-decision` are Prime-only; `decisions` and `view-decision` can be read by any role (accepts full `d-YYYYMMDD-xxxxxxxx` IDs or unique short suffixes):
+`log-decision` and `review-decision` are Prime-only; `decisions` and `view-decision` can be read by any role (accepts full `d-YYYYMMDD-xxxxxxxx` IDs or unique short suffixes). `decisions` hides `overruled` rulings by default (`--all` or `--status overruled` includes them) and defaults to `--limit 25`:
 ```bash
 # Record a User-guided (default status: approved) or autonomous Prime ruling (default: pending_review)
 python3 ultron/core/core.py log-decision \
@@ -222,10 +226,11 @@ python3 ultron/core/core.py log-decision \
   --decision "Use cursor-based pagination for all v2 endpoints." \
   --rationale "Avoids offset drift under concurrent writes." \
   --origin prime_autonomous \
-  --project web
+  --project web \
+  --tags "api,pagination"
 
-# Catch up on pending decisions or inspect full review history
-python3 ultron/core/core.py decisions [--pending | --status <status> | --origin <origin> | --scope <scope> | --project <slug> | --team <slug>] [--limit 50]
+# Discover decision tags, filter active rulings, page, or pass --all for overruled history
+python3 ultron/core/core.py decisions [--pending | --status <status> | --origin <origin> | --scope <scope> | --project <slug> | --team <slug>] [--tag <t1,t2>] [--list-tags] [--all] [--limit 25 --offset 0]
 python3 ultron/core/core.py view-decision <decision_id>
 
 # Validate, flag for improvement, replace ruling text, or overrule (append-only review event)

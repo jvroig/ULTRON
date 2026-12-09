@@ -158,6 +158,9 @@ This specification defines three interlocking primitives that elevate ULTRON fro
   - `scope == "team"`: require valid existing `team_slug`; if `project_slug` is omitted and the team resolves a bound project, infer `project_slug` automatically.
 
 ### 3.4 Agent Context Hydration (`render_spawn` & `role_context.md.tmpl`)
+> **[AMENDED — 2026-12-09]:** Prime Decisions are **no longer force-injected** into `role_context.generated.md` at `spawn-team` (as autonomous decisions scale across campaigns, static spawn injection bloats every agent prompt). `{{PROJECT_DECISIONS_BLOCK}}` was replaced by `{{PROJECT_CONTEXT_BLOCK}}`, rendering only the static `## Project Context` metadata (`Assigned Project`, `Project Lineage`, `Project Relationships`) via `ProjectsMixin._format_project_context_block`. Prime passes applicable decision IDs to Team Leads, Leads curate mission-relevant rulings/lessons in task briefs, and any role queries decisions live via `decisions [--tag ...] [--list-tags] [--limit 25 --offset 0]` (`overruled` hidden by default unless `--all` or `--status overruled`) and `view-decision`.
+
+*Original baseline (for historical reference):*
 - Add `{{PROJECT_DECISIONS_BLOCK}}` in `ultron/core/templates/role_context.md.tmpl` immediately before `{{CHARTERS_BLOCK}}`.
 - In `render_spawn`, collect:
   - Bound project summary if the team has a valid resolved `project` (`slug`, `name`, `effective_target_path`, `parent_project`, `relationships`).
@@ -168,9 +171,9 @@ This specification defines three interlocking primitives that elevate ULTRON fro
 - `log_decision(title, decision, rationale="", origin="prime_autonomous", scope=None, project_slug=None, team_slug=None, review_status=None, decided_by=PRIME_ID, tags="")`
 - `review_decision(decision_ref, review_status, notes="", replacement_decision="", reviewer="user")` (supports short-ID lookup via prefix/unique 8-hex suffix)
 - `get_decision(decision_ref)`
-- `list_decisions(review_status=None, origin=None, scope=None, project_slug=None, team_slug=None, pending_only=False, limit=50)` (sorted by `(updated_at, created_at, decision_id)` descending)
+- `list_decisions(review_status=None, origin=None, scope=None, project_slug=None, team_slug=None, pending_only=False, tags=None, include_overruled=False, limit=25, offset=0)` (plus `list_decisions_page` and `list_decision_tags`; hides `overruled` unless `include_overruled=True` or `review_status="overruled"`, sorted by `(updated_at, created_at, decision_id)` descending)
 - CLI:
   - `log-decision --title ... --decision ... [--rationale ...] [--origin ...] [--scope ...] [--project ...] [--team ...] [--status ...] [--tags ...]`
-  - `decisions [--status ...] [--origin ...] [--scope ...] [--project ...] [--team ...] [--pending] [--limit 50]` (rejects `--pending` combined with `--status <non-pending_review>`)
+  - `decisions [--status ...] [--origin ...] [--scope ...] [--project ...] [--team ...] [--tag ... | --tags ...] [--list-tags] [--pending] [--all] [--limit 25 --offset 0]` (rejects `--pending` combined with `--status <non-pending_review>`)
   - `view-decision <decision_id>`
   - `review-decision <decision_id> --status ... [--notes ...] [--replacement ...] [--reviewer user]`

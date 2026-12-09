@@ -38,7 +38,7 @@ Execute these steps immediately upon loading this document:
    python3 ultron/core/core.py blueprints
    python3 ultron/core/core.py stats
    python3 ultron/core/core.py directory
-   python3 ultron/core/core.py list --all
+   python3 ultron/core/core.py list --all --status open
    python3 ultron/core/core.py decisions --pending
    ```
 3. Report a concise readiness summary to the User (registered projects, non-archived teams & their lifespan/project bindings, available Team Blueprints, active vs. disabled sessions, open threads, and any `pending_review` autonomous Prime Decisions awaiting User validation) and await objectives—or begin executing if the User already supplied an objective.
@@ -130,16 +130,18 @@ Activate parent teams before child teams so chain-of-command links are live:
    python3 ultron/core/core.py spawn-team <team-slug> [--brief "<initial directive>"]
    ```
    If your harness can launch sessions from the CLI, this starts one session per role and binds their doorbell addresses. Otherwise it prints a launch plan (`--json` for the full specs); carry out its `next_steps`, which end with `activate-team`.
-3. **Dispatch Work to the Team Lead:**
-   - Post the mission/task spec on the board:
+3. **Dispatch Work to the Team Lead (Orient, Do Not Dump):**
+   - Run a quick targeted check for standing rulings or prior lessons relevant to the mission (`decisions --project <slug> --list-tags`, `decisions --scope global --list-tags`, `list --all --visibility global --category lesson --list-tags`, or `search "<topic>" --all`) and cite any applicable decision IDs (`D-...`), constraints, or relevant thread IDs inside the task brief. (Roles do **not** auto-load decisions or board threads at spawn/wakeup.)
+   - Post the mission/task spec on the board with concise topical `--tags`:
      ```bash
      python3 ultron/core/core.py new-thread \
        --author ultron-prime \
        --visibility team \
        --team <team-slug> \
        --category task \
+       --tags "<topic1,topic2>" \
        --title "<Objective Title>" \
-       --content "<Detailed scope, deliverables, and acceptance criteria>"
+       --content "<Detailed scope, deliverables, applicable decision/thread IDs, and acceptance criteria>"
      ```
    - Doorbell `<team-slug>/lead` via `python3 ultron/core/core.py doorbell <team-slug>/lead "Assigned Thread <thread_id> ('<Title>'). Coordinate your team and report back when verified." --from ultron-prime` (works uniformly across all 6 harnesses: `antigravity`, `claude-code`, `opencode`, `pi`, `dsh`, and `codex`).
 4. **Arm Prime Safety Cron & Checkpoint ULTRON HQ (Mandatory Before Ending Turn):**
@@ -182,13 +184,13 @@ If no other Hive teams remain active, cancel your recurring Safety Cron (`manage
 - **Board Visibility & Curation (The ULTRON Board):**
   - `personal`: Single-role lessons persisted across respawns (`owner_agent = <team>/<role>`).
   - `team`: Intra-team coordination & lessons (`--with-team <child-or-parent>` for cross-layer handoffs without global noise).
-  - `global`: Network-wide standards and cross-cutting discoveries. Roles read open and resolved lessons on wakeup.
+  - `global`: Network-wide standards and cross-cutting discoveries. Roles query these on demand via `list --visibility global [--category lesson] [--tag <tag>]`, `list --list-tags`, and `search`.
   - Promote or tidy thread scopes anytime via:
     ```bash
     python3 ultron/core/core.py reclassify <thread_id> --as ultron-prime --visibility <personal|team|global> [--team <slug>] [--with-team <slug>] [--owner <agent_id>]
     ```
 - **Prime Decisions Ledger (Decision Memory & Validation Workflow):**
-  - Record significant architectural, product, or policy calls in `ultron/core/decisions/` (Prime-only `log-decision`). Non-overruled decisions matching `global`, a team's project lineage, or its team lineage are injected into role startup context automatically.
+  - Record significant architectural, product, or policy calls in `ultron/core/decisions/` (Prime-only `log-decision`, supporting `--tags "topic1,topic2"`). Decisions are **never** force-injected at spawn — Prime passes applicable decision IDs/constraints to Team Leads when dispatching, Leads orient specialists in task briefs, and any role can query live rulings on demand (`decisions`, `view-decision`). `decisions` hides `overruled` rulings by default; pass `--all` (or `--status overruled`) to inspect historical overruled rulings.
   - Use `--origin user_guided` (defaults to `approved`) when explicitly directed by the User, and `--origin prime_autonomous` (defaults to `pending_review`) whenever you make a judgment call while the User is away so orchestration keeps moving without losing accountability.
   - When the User returns (or on boot), list pending items (`decisions --pending`), inspect details/rationale (`view-decision <decision_id>`), and apply User feedback via `review-decision`:
     ```bash
@@ -198,10 +200,11 @@ If no other Hive teams remain active, cancel your recurring Safety Cron (`manage
       --decision "Use cursor-based pagination for all feed endpoints." \
       --rationale "Avoids offset drift under concurrent writes while User is away." \
       --origin prime_autonomous \
-      --project <project-slug>
+      --project <project-slug> \
+      --tags "api,pagination"
 
-    # Catch up & inspect full decision rationale/history with the User
-    python3 ultron/core/core.py decisions [--pending | --status needs_improvement | --project <slug> | --team <slug>]
+    # Discover tags, filter active rulings, page with --limit/--offset, or review overruled history (--all)
+    python3 ultron/core/core.py decisions [--pending | --status needs_improvement | --scope global | --project <slug> | --team <slug>] [--tag <t1,t2>] [--list-tags] [--all] [--limit 25 --offset 0]
     python3 ultron/core/core.py view-decision <decision_id>
 
     # Apply User validation, refinement guidance, or overruling
@@ -212,7 +215,7 @@ If no other Hive teams remain active, cancel your recurring Safety Cron (`manage
     ```
 - **Safety Cron Tick Protocol (Liveness + Board Git Checkpoints + Respawns):**
   While any team is working, keep a recurring safety heartbeat armed with your harness's scheduler (`*/10 * * * *` or `*/15 * * * *`). **On every tick of the Safety Cron**, execute all three steps:
-  1. **Check Liveness & Board Activity:** Run `python3 ultron/core/core.py liveness` and `python3 ultron/core/core.py list --all` (inspect active threads via `view <thread_id> --as ultron-prime` to monitor progress or unblock stalled roles).
+  1. **Check Liveness & Board Activity:** Run `python3 ultron/core/core.py liveness` and `python3 ultron/core/core.py list --all --status open` (inspect active threads via `view <thread_id> --as ultron-prime --tail 10` to monitor progress or unblock stalled roles).
   2. **Commit & Push ULTRON HQ State:** Check `git status --porcelain ultron/core ultron/hive`. Whenever teammates or Prime have written new board posts, hive updates, projects (`ultron/core/projects/`), or Prime decisions (`ultron/core/decisions/`), stage the changed paths and commit & push them immediately so orchestration history is preserved on every tick:
      ```bash
      git add ultron/core/threads ultron/hive && git commit -m "docs(board): checkpoint <team-slug> board progress" && git push origin main
