@@ -17,10 +17,9 @@
 
 ### Strategic Takeaway
 1. **Do NOT adopt Stash's daemon or AWS/Bedrock coupling** — ULTRON's zero-daemon, pure-Git simplicity is a major operational advantage.
-2. **DO borrow Stash's highest-leverage context-hygiene primitives** directly into pure-Python `core.py`:
+2. **DO borrow Stash's runtime context-control primitives** directly into pure-Python `core.py` (while **not** stuffing static spawn-time digests into agent charters):
    - **Progressive disclosure on `core.py view` / `search` / `list`** (`--tail N`, `--summary`, and automatic spill-to-file preview when thread output exceeds a threshold).
-   - **Bounded session-start memory digest** injected into `role_context.generated.md` (compact index of recent `personal`/`team`/`global` threads and decisions, capped by byte budget, so roles know what exists before running 4 hydration commands).
-   - **Structured `personal` lesson template** (mirroring Stash's 4-section schema: `Key facts / Workflows / Decisions / Diagnosis` with evidence/revisit metadata) and **Team Artifact Stash** (`ultron/hive/<team>/artifacts/` or `.runtime/stash/<team>/`) so bulky test logs, traces, and diffs stop bloating `threads/*.jsonl`.
+   - **Structured `personal` lesson template** (mirroring Stash's 4-section schema: `Key facts / Workflows / Decisions / Diagnosis` with evidence/revisit metadata) and *(tentative Tier 2)* **Team Artifact Stash** (`ultron/hive/<team>/artifacts/` or `.runtime/stash/<team>/`) so bulky test logs, traces, and diffs stop bloating `threads/*.jsonl`.
    - **Optional zero-coupling Stash interop** (`--stash-dir <path>` on `create-team` / `set-stash`) for teams that already run a Strands Stash mount for Bedrock/MCP sources.
 
 ---
@@ -97,6 +96,7 @@ Several of Stash's design tenets are remarkably crisp and directly transferable:
 2. **No AWS / Bedrock Coupling in Core:** ULTRON / HPP must remain 100% vendor-neutral, zero-dependency Python stdlib. Users who want Bedrock AgentCore Memory or Bedrock KBs can run `strands-agents/stash` externally and mount it into an ULTRON team (see Tier 3).
 3. **No Implicit Hook-Driven Turn Capture:** ULTRON intentionally uses explicit, deliberate board posts (`new-thread` / `reply`) + reactive doorbells rather than passively scraping raw transcripts into a vector store. Explicit structured communication keeps organizational memory high-signal and auditable.
 4. **No Automatic Background Summarizer LLM:** Stash's own tenet (*"Stash calls no model: the main agent writes each note"*) reinforces ULTRON's existing design — keep `core.py` 100% deterministic and zero-LLM.
+5. **No Static Spawn-Time Context Digests in `role_context.generated.md`:** Strands Stash's `SessionStart` hook is built for solo agents opening blank terminals. Stuffing a static spawn-time board snapshot (`{{ACTIVE_CONTEXT_DIGEST}}`) into ULTRON's `role_context.generated.md` runs counter to progressive on-demand loading, goes stale immediately after spawn, and conflates recency with relevance across a multi-year, multi-project hive (evergreen rules belong in `AGENTS.md` charters and `decisions/`; situational lessons are queried on demand via `search` and `list`).
 
 ---
 
@@ -104,15 +104,15 @@ Several of Stash's design tenets are remarkably crisp and directly transferable:
 
 All Tier-1 and Tier-2 items preserve **zero external dependencies** (pure Python stdlib) and **zero daemon overhead**, and port cleanly 1:1 to `TheHousePartyProtocol`.
 
-### Tier 1 — High-Impact, Low-Risk Context Hygiene — **DONE & VERIFIED (2026-12-05)**
+### Tier 1 — High-Impact, Low-Risk Context Hygiene — **UPDATED (2026-12-09)**
 
-> **Shipped in:** `ULTRON` (`bddd338`), `TheHousePartyProtocol` (`2d936a0`) — `127/127` unit tests passing under `-W error` in both repos, golden snapshots regenerated, plus validated live in an 18-run E2E catalog sweep (`TEST_001`–`TEST_006` × `pi`, `dsh`, `opencode` on Qwen3.5 9B @ 64K/slot, zero infra regressions). **Zero impact on Git portability** (`threads/*.jsonl` remains the unmodified source of truth).
+> **Status:** Items **#1** (`view` progressive disclosure) and **#3** (4-section lesson template) originally shipped in `ULTRON` (`bddd338`) and `TheHousePartyProtocol` (`2d936a0`) remain **DONE & VERIFIED**. Item **#2** (static `{{ACTIVE_CONTEXT_DIGEST}}` in `role_context.generated.md`) was **REVERTED (2026-12-09)** because static spawn-time injection added stale startup context cruft instead of controlling context loaded during work.
 
 1. **[DONE] Progressive Disclosure on `core.py view` (`--tail`, `--summary`, `--max-chars`, `--full`)**
    - Implemented `--tail N` (root + last `N` replies with omitted banner), `--summary` (compact index with tags and 2-line / 200-char previews), `--max-chars N` (default `20000`, `0` or `--full` disables), atomic spill to gitignored `.runtime/cache/view_<thread_id>.md` with preview + `grep`/`sed`/`--full` hints, lossless `--json` contract, and `--skill` update.
 
-2. **[DONE] Bounded Startup Memory Digest in `role_context.generated.md`**
-   - Implemented `UltronCore._build_active_context_digest` (strict `4096` UTF-8 byte cap with `... (+K more)` truncation, `_can_access_thread` visibility isolation, deterministic empty-state line) wired into `render_spawn` and `role_context.md.tmpl`.
+2. **[REVERTED — 2026-12-09] Bounded Startup Memory Digest in `role_context.generated.md`**
+   - Originally implemented in `bddd338` (`ULTRON`) / `2d936a0` (`HPP`) via `UltronCore._build_active_context_digest` and `{{ACTIVE_CONTEXT_DIGEST}}`, then cleanly stripped: static snapshots at `spawn-team` time go stale immediately, inject unwanted context cruft at spawn, and rely on recency rather than relevance; ULTRON roles hydrate live state via `list`/`directory`/`search`/`view` and receive doorbells naming the relevant `thread_id`.
 
 3. **[DONE] Structured `personal` Lesson Schema (Stash's 4-Section Pattern)**
    - Added concise 4-section lesson guidance (`## Key facts`, `## Workflows`, `## Decisions`, `## Diagnosis`) to `role_context.md.tmpl` and documented in `docs/ARCHITECTURE.md` §3.4 & §6.6.
@@ -149,5 +149,5 @@ All Tier-1 and Tier-2 items preserve **zero external dependencies** (pure Python
 
 ## 6. Current Status & Next Steps
 
-- **Phase A (Tier 1):** **Complete & verified** in both `ULTRON` (`bddd338`) and `TheHousePartyProtocol` (`2d936a0`).
+- **Phase A (Tier 1):** Items #1 (`view` progressive disclosure) and #3 (4-section lesson template) remain **active & verified**; Item #2 (static `{{ACTIVE_CONTEXT_DIGEST}}`) was **reverted on 2026-12-09**.
 - **Phase B (Tier 2 & Tier 3):** **Tentative / deferred pending explicit go-ahead** — evaluate after real-world campaign usage of Tier 1 to confirm whether Team Artifact Stash or `--stash-dir` interop justifies the added surface area.
