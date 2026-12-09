@@ -16,11 +16,16 @@ from .constants import (
 from .formatters import format_thread_markdown
 from .fs_io import append_jsonl_event, atomic_write_text
 from .utils import (
+    aggregate_tag_counts,
     generate_event_id,
     generate_post_id,
     generate_thread_id,
     normalize_agent_id,
+    normalize_tags_str,
     now_iso,
+    parse_tags,
+    slice_page,
+    tags_match,
     validate_slug,
 )
 
@@ -208,6 +213,8 @@ class BoardMixin:
                     f"Unknown event type '{ev_type}' in '{fpath.name}'."
                 )
 
+        agg_tags = parse_tags([p["tags"] for p in posts])
+
         return {
             "author": str(root["author"]).lower(),
             "author_id": str(root.get("author_id") or ""),
@@ -218,6 +225,7 @@ class BoardMixin:
             "post_count": len(posts),
             "posts": posts,
             "status": status,
+            "tags": ",".join(agg_tags),
             "team_slug": team_slug,
             "title": str(root["title"]),
             "updated_at": updated_at,
@@ -362,7 +370,7 @@ class BoardMixin:
                 "owner_agent": resolved_owner or "",
                 "post_id": post_id,
                 "status": "open",
-                "tags": tags.strip(),
+                "tags": normalize_tags_str(tags),
                 "team_slug": resolved_team or "",
                 "thread_id": thread_id,
                 "title": clean_title,
@@ -450,7 +458,7 @@ class BoardMixin:
                 "event_id": generate_event_id(),
                 "parent_post_id": resolved_parent_post or "",
                 "post_id": post_id,
-                "tags": tags.strip(),
+                "tags": normalize_tags_str(tags),
                 "thread_id": canonical_tid,
                 "type": "post",
             }
@@ -464,7 +472,7 @@ class BoardMixin:
             "thread_id": canonical_tid,
         }
 
-    def list_threads(
+    def _filter_threads_unlocked(
         self,
         as_agent: Optional[str] = None,
         show_all: bool = False,
@@ -472,7 +480,7 @@ class BoardMixin:
         team_slug: Optional[str] = None,
         category: Optional[str] = None,
         status: Optional[str] = None,
-        limit: int = 25,
+        tags: Optional[Any] = None,
     ) -> List[Dict[str, Any]]:
         viewer_id, unrestricted = self._resolve_viewer(as_agent, show_all)
 
@@ -484,6 +492,7 @@ class BoardMixin:
 
         team_filter = validate_slug(team_slug, "team") if team_slug else None
         cat_filter = category.strip().lower() if category else None
+        req_tags = parse_tags(tags)
 
         status_filter: Optional[str] = None
         if status:
@@ -494,10 +503,7 @@ class BoardMixin:
         with self._lock(exclusive=False):
             all_threads = self._load_all_threads_unlocked()
 
-        if limit is not None and limit <= 0:
-            return []
-
-        results: List[Dict[str, Any]] = []
+        matched: List[Dict[str, Any]] = []
         for t in all_threads:
             if not self._can_access_thread(viewer_id, unrestricted, t):
                 continue
@@ -512,12 +518,82 @@ class BoardMixin:
                 continue
             if status_filter and t["status"] != status_filter:
                 continue
+            if req_tags and not tags_match(t.get("tags", ""), req_tags):
+                continue
+            matched.append(t)
+        return matched
 
-            summary = {k: v for k, v in t.items() if k != "posts"}
-            results.append(summary)
-            if len(results) >= limit:
-                break
-        return results
+    def list_threads_page(
+        self,
+        as_agent: Optional[str] = None,
+        show_all: bool = False,
+        visibility: Optional[str] = None,
+        team_slug: Optional[str] = None,
+        category: Optional[str] = None,
+        status: Optional[str] = None,
+        tags: Optional[Any] = None,
+        limit: int = 25,
+        offset: int = 0,
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        matched = self._filter_threads_unlocked(
+            as_agent=as_agent,
+            show_all=show_all,
+            visibility=visibility,
+            team_slug=team_slug,
+            category=category,
+            status=status,
+            tags=tags,
+        )
+        summaries = [{k: v for k, v in t.items() if k != "posts"} for t in matched]
+        return slice_page(summaries, limit, offset)
+
+    def list_threads(
+        self,
+        as_agent: Optional[str] = None,
+        show_all: bool = False,
+        visibility: Optional[str] = None,
+        team_slug: Optional[str] = None,
+        category: Optional[str] = None,
+        status: Optional[str] = None,
+        tags: Optional[Any] = None,
+        limit: int = 25,
+        offset: int = 0,
+    ) -> List[Dict[str, Any]]:
+        page, _ = self.list_threads_page(
+            as_agent=as_agent,
+            show_all=show_all,
+            visibility=visibility,
+            team_slug=team_slug,
+            category=category,
+            status=status,
+            tags=tags,
+            limit=limit,
+            offset=offset,
+        )
+        return page
+
+    def list_thread_tags(
+        self,
+        as_agent: Optional[str] = None,
+        show_all: bool = False,
+        visibility: Optional[str] = None,
+        team_slug: Optional[str] = None,
+        category: Optional[str] = None,
+        status: Optional[str] = None,
+        tags: Optional[Any] = None,
+        limit: int = 25,
+        offset: int = 0,
+    ) -> List[Dict[str, Any]]:
+        matched = self._filter_threads_unlocked(
+            as_agent=as_agent,
+            show_all=show_all,
+            visibility=visibility,
+            team_slug=team_slug,
+            category=category,
+            status=status,
+            tags=tags,
+        )
+        return aggregate_tag_counts(matched, limit, offset)
 
     def get_thread(
         self,
@@ -591,15 +667,20 @@ class BoardMixin:
 
         return serialized
 
-    def search(
+    def search_page(
         self,
         query_str: str,
         as_agent: Optional[str] = None,
         show_all: bool = False,
         visibility: Optional[str] = None,
         team_slug: Optional[str] = None,
+        category: Optional[str] = None,
+        tags: Optional[Any] = None,
         limit: int = 20,
-    ) -> List[Dict[str, Any]]:
+        offset: int = 0,
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        if offset < 0:
+            raise ValueError("--offset must be >= 0.")
         viewer_id, unrestricted = self._resolve_viewer(as_agent, show_all)
         clean_q = query_str.strip()
         if not clean_q:
@@ -611,6 +692,8 @@ class BoardMixin:
             if vis_filter not in VALID_VISIBILITIES:
                 raise ValueError(f"Invalid visibility '{visibility}'.")
         team_filter = validate_slug(team_slug, "team") if team_slug else None
+        cat_filter = category.strip().lower() if category else None
+        req_tags = parse_tags(tags)
 
         q_lower = clean_q.lower()
         tokens = [tok for tok in re.split(r"\s+", q_lower) if tok]
@@ -628,6 +711,10 @@ class BoardMixin:
                 (t["team_slug"] or "").lower(),
                 (t["with_team"] or "").lower(),
             }:
+                continue
+            if cat_filter and t["category"] != cat_filter:
+                continue
+            if req_tags and not tags_match(t.get("tags", ""), req_tags):
                 continue
 
             title_lower = t["title"].lower()
@@ -655,6 +742,7 @@ class BoardMixin:
                         "tags": p["tags"],
                         "team_slug": t["team_slug"],
                         "thread_id": t["id"],
+                        "thread_tags": t.get("tags", ""),
                         "thread_title": t["title"],
                         "visibility": t["visibility"],
                         "with_team": t["with_team"],
@@ -662,7 +750,33 @@ class BoardMixin:
                     scored_hits.append((score, p["created_at"], p["id"], hit))
 
         scored_hits.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
-        return [item[3] for item in scored_hits[:limit]]
+        hits = [item[3] for item in scored_hits]
+        return slice_page(hits, limit, offset)
+
+    def search(
+        self,
+        query_str: str,
+        as_agent: Optional[str] = None,
+        show_all: bool = False,
+        visibility: Optional[str] = None,
+        team_slug: Optional[str] = None,
+        category: Optional[str] = None,
+        tags: Optional[Any] = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> List[Dict[str, Any]]:
+        page, _ = self.search_page(
+            query_str=query_str,
+            as_agent=as_agent,
+            show_all=show_all,
+            visibility=visibility,
+            team_slug=team_slug,
+            category=category,
+            tags=tags,
+            limit=limit,
+            offset=offset,
+        )
+        return page
 
     def set_thread_status(
         self,

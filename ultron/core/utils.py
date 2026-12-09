@@ -279,3 +279,65 @@ def detect_target_repo_guidelines(repo_abs: str | Path) -> Tuple[List[str], str]
             "Inspect `README.md` or repository docs for project conventions and commit standards."
         )
     return found, note
+
+
+def parse_tags(raw: Any) -> List[str]:
+    """Parse comma-separated string(s) or iterables into unique lowercase tag tokens."""
+    if raw is None:
+        return []
+    items = [raw] if isinstance(raw, str) else list(raw)
+    seen: set[str] = set()
+    out: List[str] = []
+    for item in items:
+        if item is None:
+            continue
+        for part in str(item).split(","):
+            tok = part.strip().lower()
+            if tok and tok not in seen:
+                seen.add(tok)
+                out.append(tok)
+    return out
+
+
+def normalize_tags_str(raw: Any) -> str:
+    """Return canonical comma-separated lowercase tag string."""
+    return ",".join(parse_tags(raw))
+
+
+def tags_match(item_tags: Any, required_tags: Any) -> bool:
+    """Return True if item_tags contains every required tag (case-insensitive exact match)."""
+    req = parse_tags(required_tags)
+    if not req:
+        return True
+    have = set(parse_tags(item_tags))
+    return all(t in have for t in req)
+
+
+def slice_page(
+    items: List[Dict[str, Any]], limit: Optional[int], offset: int = 0
+) -> Tuple[List[Dict[str, Any]], int]:
+    """Validate offset and return (page_slice, total_count)."""
+    if offset < 0:
+        raise ValueError("--offset must be >= 0.")
+    total = len(items)
+    if limit is not None and limit <= 0:
+        return [], total
+    end = None if limit is None else offset + limit
+    return items[offset:end], total
+
+
+def aggregate_tag_counts(
+    items: List[Dict[str, Any]], limit: Optional[int], offset: int = 0
+) -> List[Dict[str, Any]]:
+    """Aggregate unique tag counts across items, ranked by count desc then tag asc."""
+    if offset < 0:
+        raise ValueError("--offset must be >= 0.")
+    if limit is not None and limit <= 0:
+        return []
+    counts: Dict[str, int] = {}
+    for item in items:
+        for tag in parse_tags(item.get("tags", "")):
+            counts[tag] = counts.get(tag, 0) + 1
+    ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    end = None if limit is None else offset + limit
+    return [{"tag": tag, "count": count} for tag, count in ranked[offset:end]]

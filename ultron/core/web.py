@@ -141,7 +141,7 @@ def build_snapshot(core: Any) -> Dict[str, Any]:
 
     return {
         "blueprints": core.list_blueprints(),
-        "decisions": core.list_decisions(limit=500),
+        "decisions": core.list_decisions(include_overruled=True, limit=500),
         "generated_at": now_iso(),
         "prime": prime,
         "projects": core.list_projects(include_archived=True),

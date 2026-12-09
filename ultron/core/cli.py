@@ -27,9 +27,11 @@ from .formatters import (
     format_decision_list,
     format_decision_view,
     format_org_tree,
+    format_pagination_summary,
     format_project_info,
     format_project_list,
     format_scope_badge,
+    format_tag_counts,
     format_thread_markdown,
     render_view_with_spill,
 )
@@ -728,21 +730,46 @@ def main(argv: Optional[List[str]] = None) -> int:
                 )
 
         elif cmd == "list":
-            threads = core.list_threads(
+            if args.list_tags:
+                tag_rows = core.list_thread_tags(
+                    as_agent=args.as_agent,
+                    show_all=args.show_all,
+                    visibility=args.visibility,
+                    team_slug=args.team,
+                    category=args.category,
+                    status=args.status,
+                    tags=args.tags,
+                    limit=args.limit,
+                    offset=args.offset,
+                )
+                if args.json:
+                    print(json.dumps(tag_rows, indent=2, sort_keys=True))
+                else:
+                    print(format_tag_counts(tag_rows, "board"))
+                return 0
+            threads, total = core.list_threads_page(
                 as_agent=args.as_agent,
                 show_all=args.show_all,
                 visibility=args.visibility,
                 team_slug=args.team,
                 category=args.category,
                 status=args.status,
+                tags=args.tags,
                 limit=args.limit,
+                offset=args.offset,
             )
             if args.json:
                 print(json.dumps(threads, indent=2, sort_keys=True))
             elif not threads:
-                print("[ULTRON] No visible threads matched criteria.")
+                if args.offset > 0 and total > 0:
+                    print(
+                        f"[ULTRON] No visible threads at offset {args.offset} (total matching: {total})."
+                    )
+                else:
+                    print("[ULTRON] No visible threads matched criteria.")
             else:
-                print(f"[ULTRON] Visible Threads ({len(threads)}):\n")
+                summary = format_pagination_summary(len(threads), total, args.offset)
+                print(f"[ULTRON] Visible Threads ({summary}):\n")
                 header = (
                     f"{'ID':<21} {'SCOPE':<24} {'CAT':<12} "
                     f"{'STATUS':<12} {'POSTS':<6} {'AUTHOR':<18} {'TITLE'}"
@@ -750,9 +777,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                 print(header)
                 print("-" * 118)
                 for t in threads:
+                    tags_part = f" [tags: {t['tags']}]" if t.get("tags") else ""
                     print(
                         f"{t['id']:<21} {format_scope_badge(t):<24} {t['category']:<12} "
-                        f"{t['status']:<12} {t['post_count']:<6} {t['author']:<18} {t['title']}"
+                        f"{t['status']:<12} {t['post_count']:<6} {t['author']:<18} {t['title']}{tags_part}"
                     )
 
         elif cmd == "view":
@@ -828,27 +856,41 @@ def main(argv: Optional[List[str]] = None) -> int:
                     print(res)
 
         elif cmd == "search":
-            results = core.search(
+            results, total = core.search_page(
                 query_str=args.query,
                 as_agent=args.as_agent,
                 show_all=args.show_all,
                 visibility=args.visibility,
                 team_slug=args.team,
+                category=args.category,
+                tags=args.tags,
                 limit=args.limit,
+                offset=args.offset,
             )
             if args.json:
                 print(json.dumps(results, indent=2, sort_keys=True))
             elif not results:
-                print(f"[ULTRON] No visible posts matched query: '{args.query}'")
+                if args.offset > 0 and total > 0:
+                    print(
+                        f"[ULTRON] No matching posts at offset {args.offset} (total matching: {total}) for '{args.query}'."
+                    )
+                else:
+                    print(f"[ULTRON] No visible posts matched query: '{args.query}'")
             else:
-                print(f"[ULTRON] Found {len(results)} matching post(s) for '{args.query}':\n")
+                if args.offset == 0 and len(results) == total:
+                    print(f"[ULTRON] Found {len(results)} matching post(s) for '{args.query}':\n")
+                else:
+                    summary = format_pagination_summary(len(results), total, args.offset)
+                    print(f"[ULTRON] Matching posts ({summary}) for '{args.query}':\n")
                 for r in results:
                     snippet = r["content"][:140] + (
                         "..." if len(r["content"]) > 140 else ""
                     )
+                    shown_tags = r.get("tags") or r.get("thread_tags") or ""
+                    tags_part = f" [tags: {shown_tags}]" if shown_tags else ""
                     print(
                         f"[Post {r['post_id']} in Thread {r['thread_id']} "
-                        f"({format_scope_badge(r)}) '{r['thread_title']}' by @{r['author']}]"
+                        f"({format_scope_badge(r)}) '{r['thread_title']}' by @{r['author']}{tags_part}]"
                     )
                     print(f"  {snippet}\n")
 
@@ -1030,19 +1072,40 @@ def main(argv: Optional[List[str]] = None) -> int:
                 )
 
         elif cmd == "decisions":
-            res = core.list_decisions(
+            if args.list_tags:
+                tag_rows = core.list_decision_tags(
+                    review_status=args.status,
+                    origin=args.origin,
+                    scope=args.scope,
+                    project_slug=args.project,
+                    team_slug=args.team,
+                    pending_only=args.pending,
+                    tags=args.tags,
+                    include_overruled=args.show_all,
+                    limit=args.limit,
+                    offset=args.offset,
+                )
+                if args.json:
+                    print(json.dumps(tag_rows, indent=2, sort_keys=True))
+                else:
+                    print(format_tag_counts(tag_rows, "decision"))
+                return 0
+            res, total = core.list_decisions_page(
                 review_status=args.status,
                 origin=args.origin,
                 scope=args.scope,
                 project_slug=args.project,
                 team_slug=args.team,
                 pending_only=args.pending,
+                tags=args.tags,
+                include_overruled=args.show_all,
                 limit=args.limit,
+                offset=args.offset,
             )
             if args.json:
                 print(json.dumps(res, indent=2, sort_keys=True))
             else:
-                print(format_decision_list(res))
+                print(format_decision_list(res, total=total, offset=args.offset))
 
         elif cmd == "view-decision":
             res = core.get_decision(args.decision_id)

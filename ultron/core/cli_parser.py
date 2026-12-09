@@ -567,7 +567,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_lst.add_argument(
         "--status", default=None, choices=sorted(VALID_THREAD_STATUSES), help="Filter by status"
     )
+    p_lst.add_argument(
+        "--tag",
+        "--tags",
+        dest="tags",
+        action="append",
+        default=None,
+        help="Filter by tag (comma-separated or repeatable; AND semantics)",
+    )
+    p_lst.add_argument(
+        "--list-tags",
+        action="store_true",
+        help="List tag vocabulary and counts across matching threads",
+    )
     p_lst.add_argument("--limit", type=int, default=25, help="Max threads to return")
+    p_lst.add_argument(
+        "--offset", type=int, default=0, help="Number of matching threads to skip for paging"
+    )
 
     # view
     p_vw = add_cmd("view", "View full thread and replies (--as <agent_id> or --all required)")
@@ -644,7 +660,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="Filter by visibility",
     )
     p_sr.add_argument("--team", default=None, help="Filter by team involvement")
+    p_sr.add_argument("--category", default=None, help="Filter by thread category")
+    p_sr.add_argument(
+        "--tag",
+        "--tags",
+        dest="tags",
+        action="append",
+        default=None,
+        help="Filter by thread tag (comma-separated or repeatable; AND semantics)",
+    )
     p_sr.add_argument("--limit", type=int, default=20, help="Max results")
+    p_sr.add_argument(
+        "--offset", type=int, default=0, help="Number of matching results to skip for paging"
+    )
 
     # set-status (alias: status)
     p_st = add_cmd(
@@ -768,8 +796,30 @@ def build_parser() -> argparse.ArgumentParser:
     p_ds.add_argument("--scope", default=None, choices=sorted(VALID_DECISION_SCOPES), help="Filter by scope")
     p_ds.add_argument("--project", default=None, help="Filter by project slug")
     p_ds.add_argument("--team", default=None, help="Filter by team slug")
+    p_ds.add_argument(
+        "--tag",
+        "--tags",
+        dest="tags",
+        action="append",
+        default=None,
+        help="Filter by tag (comma-separated or repeatable; AND semantics)",
+    )
+    p_ds.add_argument(
+        "--list-tags",
+        action="store_true",
+        help="List tag vocabulary and counts across matching decisions",
+    )
+    p_ds.add_argument(
+        "--all",
+        dest="show_all",
+        action="store_true",
+        help="Include overruled decisions",
+    )
     p_ds.add_argument("--pending", action="store_true", help="Show only decisions awaiting User validation (pending_review)")
-    p_ds.add_argument("--limit", type=int, default=50, help="Max decisions to return")
+    p_ds.add_argument("--limit", type=int, default=25, help="Max decisions to return")
+    p_ds.add_argument(
+        "--offset", type=int, default=0, help="Number of matching decisions to skip for paging"
+    )
 
     p_vd = add_cmd("view-decision", "Inspect a decision and its full review history")
     p_vd.add_argument("decision_id", help="Decision ID (full ID or unique short prefix/suffix)")

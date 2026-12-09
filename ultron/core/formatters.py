@@ -120,19 +120,47 @@ def format_project_info(p: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def format_decision_list(decisions: List[Dict[str, Any]]) -> str:
+def format_pagination_summary(returned: int, total: int, offset: int = 0) -> str:
+    """Format compact count/paging summary for bounded CLI list responses."""
+    if offset == 0 and returned == total:
+        return str(returned)
+    start = offset + 1
+    end = offset + returned
+    if end < total:
+        return f"showing {start}-{end} of {total}; pass --offset {end} for next page"
+    return f"showing {start}-{end} of {total}"
+
+
+def format_tag_counts(tag_rows: List[Mapping[str, Any]], label: str) -> str:
+    """Format ranked tag counts for --list-tags output."""
+    if not tag_rows:
+        return f"[ULTRON] No tags found for matching {label}."
+    rendered = ", ".join(f"{r['tag']} ({r['count']})" for r in tag_rows)
+    return f"[ULTRON] {label.capitalize()} Tags ({len(tag_rows)}): {rendered}"
+
+
+def format_decision_list(
+    decisions: List[Dict[str, Any]],
+    total: Optional[int] = None,
+    offset: int = 0,
+) -> str:
     if not decisions:
+        if offset > 0 and total:
+            return f"[ULTRON] No Prime Decisions at offset {offset} (total matching: {total})."
         return "[ULTRON] No Prime Decisions recorded in ultron/core/decisions/."
-    lines = [f"[ULTRON] Prime Decisions ({len(decisions)}):"]
+    eff_total = len(decisions) if total is None else total
+    summary = format_pagination_summary(len(decisions), eff_total, offset)
+    lines = [f"[ULTRON] Prime Decisions ({summary}):"]
     for d in decisions:
         scope_badge = d["scope"]
         if d["scope"] == "project" and d.get("project_slug"):
             scope_badge = f"project:{d['project_slug']}"
         elif d["scope"] == "team" and d.get("team_slug"):
             scope_badge = f"team:{d['team_slug']}"
+        tags_part = f" [tags: {d['tags']}]" if d.get("tags") else ""
         lines.append(
             f"  * {d['id']} [{d['review_status'].upper()} | {d['origin']} | {scope_badge}] "
-            f"{d['title']} -> {d['decision']}"
+            f"{d['title']} -> {d['decision']}{tags_part}"
         )
     return "\n".join(lines)
 

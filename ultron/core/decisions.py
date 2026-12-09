@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Set
+from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
 
 from .constants import (
     PRIME_ID,
@@ -13,7 +13,18 @@ from .constants import (
     VALID_DECISION_SCOPES,
 )
 from .fs_io import append_jsonl_event
-from .utils import generate_decision_id, generate_event_id, normalize_agent_id, now_iso, validate_slug
+from .utils import (
+    aggregate_tag_counts,
+    generate_decision_id,
+    generate_event_id,
+    normalize_agent_id,
+    normalize_tags_str,
+    now_iso,
+    parse_tags,
+    slice_page,
+    tags_match,
+    validate_slug,
+)
 
 
 class DecisionsMixin:
@@ -319,7 +330,7 @@ class DecisionsMixin:
                 "rationale": (rationale or "").strip(),
                 "review_status": clean_status,
                 "scope": clean_scope,
-                "tags": (tags or "").strip(),
+                "tags": normalize_tags_str(tags),
                 "team_slug": clean_team,
                 "title": clean_title,
                 "type": "decision",
@@ -365,7 +376,7 @@ class DecisionsMixin:
                 return None
             return self._fold_decision_jsonl(fpath)
 
-    def list_decisions(
+    def _filter_decisions_unlocked(
         self,
         review_status: Optional[str] = None,
         origin: Optional[str] = None,
@@ -373,7 +384,8 @@ class DecisionsMixin:
         project_slug: Optional[str] = None,
         team_slug: Optional[str] = None,
         pending_only: bool = False,
-        limit: int = 50,
+        tags: Optional[Any] = None,
+        include_overruled: bool = False,
     ) -> List[Dict[str, Any]]:
         target_status = "pending_review" if pending_only else (
             review_status.strip().lower() if review_status else None
@@ -390,15 +402,15 @@ class DecisionsMixin:
             raise ValueError(f"Invalid scope '{scope}'.")
         clean_proj = validate_slug(project_slug, "project slug") if project_slug else None
         clean_team = validate_slug(team_slug, "team slug") if team_slug else None
+        req_tags = parse_tags(tags)
 
         with self._lock(exclusive=False):
             decisions = self._load_all_decisions_unlocked()
 
-        if limit is not None and limit <= 0:
-            return []
-
         out: List[Dict[str, Any]] = []
         for d in decisions:
+            if target_status is None and not include_overruled and d["review_status"] == "overruled":
+                continue
             if target_status and d["review_status"] != target_status:
                 continue
             if clean_origin and d["origin"] != clean_origin:
@@ -409,7 +421,84 @@ class DecisionsMixin:
                 continue
             if clean_team and d["team_slug"] != clean_team:
                 continue
+            if req_tags and not tags_match(d.get("tags", ""), req_tags):
+                continue
             out.append(d)
-            if len(out) >= limit:
-                break
         return out
+
+    def list_decisions_page(
+        self,
+        review_status: Optional[str] = None,
+        origin: Optional[str] = None,
+        scope: Optional[str] = None,
+        project_slug: Optional[str] = None,
+        team_slug: Optional[str] = None,
+        pending_only: bool = False,
+        tags: Optional[Any] = None,
+        include_overruled: bool = False,
+        limit: int = 25,
+        offset: int = 0,
+    ) -> Tuple[List[Dict[str, Any]], int]:
+        matched = self._filter_decisions_unlocked(
+            review_status=review_status,
+            origin=origin,
+            scope=scope,
+            project_slug=project_slug,
+            team_slug=team_slug,
+            pending_only=pending_only,
+            tags=tags,
+            include_overruled=include_overruled,
+        )
+        return slice_page(matched, limit, offset)
+
+    def list_decisions(
+        self,
+        review_status: Optional[str] = None,
+        origin: Optional[str] = None,
+        scope: Optional[str] = None,
+        project_slug: Optional[str] = None,
+        team_slug: Optional[str] = None,
+        pending_only: bool = False,
+        tags: Optional[Any] = None,
+        include_overruled: bool = False,
+        limit: int = 25,
+        offset: int = 0,
+    ) -> List[Dict[str, Any]]:
+        page, _ = self.list_decisions_page(
+            review_status=review_status,
+            origin=origin,
+            scope=scope,
+            project_slug=project_slug,
+            team_slug=team_slug,
+            pending_only=pending_only,
+            tags=tags,
+            include_overruled=include_overruled,
+            limit=limit,
+            offset=offset,
+        )
+        return page
+
+    def list_decision_tags(
+        self,
+        review_status: Optional[str] = None,
+        origin: Optional[str] = None,
+        scope: Optional[str] = None,
+        project_slug: Optional[str] = None,
+        team_slug: Optional[str] = None,
+        pending_only: bool = False,
+        tags: Optional[Any] = None,
+        include_overruled: bool = False,
+        limit: int = 25,
+        offset: int = 0,
+    ) -> List[Dict[str, Any]]:
+        matched = self._filter_decisions_unlocked(
+            review_status=review_status,
+            origin=origin,
+            scope=scope,
+            project_slug=project_slug,
+            team_slug=team_slug,
+            pending_only=pending_only,
+            tags=tags,
+            include_overruled=include_overruled,
+        )
+        return aggregate_tag_counts(matched, limit, offset)

@@ -23,6 +23,11 @@ from unittest import mock
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT))
 
+from ultron.core.utils import (  # noqa: E402
+    normalize_tags_str,
+    parse_tags,
+    tags_match,
+)
 from ultron.core.core import (  # noqa: E402
     ANTIGRAVITY_BRAIN_DIR_ENV,
     AntigravityAdapter,
@@ -1821,6 +1826,169 @@ class UltronCoreTestCase(unittest.TestCase):
         for idx, expected_v in enumerate((6, 5, 4, 3, 2), start=1):
             data = json.loads((backups_dir / f"sessions.json.bak.{idx}").read_text(encoding="utf-8"))
             self.assertEqual(data["agents"]["ultron-prime"]["v"], expected_v)
+
+    def test_tags_list_tags_offset_paging_and_active_decisions(self) -> None:
+        # 1. Pure tag helpers
+        self.assertEqual(parse_tags(" Git, worktree , git , , AUTH "), ["git", "worktree", "auth"])
+        self.assertEqual(parse_tags(["a, b", "b, c"]), ["a", "b", "c"])
+        self.assertEqual(normalize_tags_str(" Auth, git , auth "), "auth,git")
+        self.assertTrue(tags_match("git,worktree", "WORKTREE, git"))
+        self.assertFalse(tags_match("digital,auth", "git"))  # exact token, no substring match
+        self.assertFalse(tags_match("git", "git,auth"))  # AND semantics
+
+        # 2. Board tag aggregation across root + replies, visibility isolation, filtering & --list-tags
+        self.core.create_team(slug="alpha", name="Alpha", mission="Alpha team")
+        self.core.add_role(team_slug="alpha", role="dev", title="Dev", responsibilities="Code")
+        self.core.create_team(slug="beta", name="Beta", mission="Beta team")
+        self.core.add_role(team_slug="beta", role="dev", title="Dev", responsibilities="Code")
+
+        t1 = self.core.create_thread(
+            title="Alpha auth setup",
+            author="alpha/lead",
+            content="Auth token rotation workflow details.",
+            category="lesson",
+            visibility="team",
+            tags=" Auth , git ",
+        )
+        # Reply adds another tag that aggregates onto thread summary
+        self.core.add_post(
+            t1["thread_id"],
+            author="alpha/dev",
+            content="Worktree caveat on token refresh",
+            tags="worktree, git",
+        )
+        t2 = self.core.create_thread(
+            title="Global digital guide",
+            author="ultron-prime",
+            content="Digital assets guide across teams",
+            category="lesson",
+            visibility="global",
+            tags="digital,guide",
+        )
+        t3 = self.core.create_thread(
+            title="Beta private git note",
+            author="beta/dev",
+            content="Secret beta git note",
+            category="lesson",
+            visibility="personal",
+            tags="beta-secret,git",
+        )
+        # Extra thread for pagination
+        t4 = self.core.create_thread(
+            title="Alpha deploy checklist",
+            author="alpha/lead",
+            content="Deploy verification checklist",
+            category="task",
+            visibility="team",
+            tags="deploy,git",
+        )
+
+        # list_threads surfaces aggregated normalized thread tags
+        alpha_threads = self.core.list_threads(as_agent="alpha/dev", visibility="team")
+        t1_summary = next(x for x in alpha_threads if x["id"] == t1["thread_id"])
+        self.assertEqual(t1_summary["tags"], "auth,git,worktree")
+
+        # --tag / --tags filtering (exact token + AND semantics)
+        res_git = self.run_cli("list", "--as", "alpha/dev", "--tag", "git", "--json")
+        self.assertEqual(res_git.returncode, 0, msg=res_git.stderr)
+        git_ids = {x["id"] for x in json.loads(res_git.stdout)}
+        self.assertEqual(git_ids, {t1["thread_id"], t4["thread_id"]})
+        self.assertNotIn(t2["thread_id"], git_ids)  # 'digital' != 'git'
+        self.assertNotIn(t3["thread_id"], git_ids)  # beta personal isolated
+
+        res_multi = self.run_cli(
+            "list", "--as", "alpha/dev", "--tags", "auth", "--tag", "worktree", "--json"
+        )
+        self.assertEqual(res_multi.returncode, 0, msg=res_multi.stderr)
+        self.assertEqual([x["id"] for x in json.loads(res_multi.stdout)], [t1["thread_id"]])
+
+        # --list-tags aggregates across ALL matching threads even when --limit=1
+        res_tags = self.run_cli(
+            "list", "--as", "alpha/dev", "--list-tags", "--limit", "1", "--json"
+        )
+        self.assertEqual(res_tags.returncode, 0, msg=res_tags.stderr)
+        self.assertEqual(json.loads(res_tags.stdout), [{"tag": "git", "count": 2}])
+        res_all_tags = self.run_cli("list", "--as", "alpha/dev", "--list-tags")
+        self.assertEqual(res_all_tags.returncode, 0, msg=res_all_tags.stderr)
+        self.assertIn("git (2)", res_all_tags.stdout)
+        self.assertNotIn("beta-secret", res_all_tags.stdout)
+
+        # list --limit + --offset pagination + banner
+        p1 = self.run_cli("list", "--as", "alpha/dev", "--limit", "2", "--offset", "0")
+        p2 = self.run_cli("list", "--as", "alpha/dev", "--limit", "2", "--offset", "2")
+        self.assertEqual(p1.returncode, 0)
+        self.assertEqual(p2.returncode, 0)
+        self.assertIn("showing 1-2 of 3; pass --offset 2 for next page", p1.stdout)
+        self.assertIn("showing 3-3 of 3", p2.stdout)
+        self.assertIn("[tags:", p1.stdout)
+        bad_off = self.run_cli("list", "--as", "alpha/dev", "--offset", "-1")
+        self.assertEqual(bad_off.returncode, 1)
+        self.assertIn("--offset must be >= 0", bad_off.stderr)
+
+        # search --category + --tag matches reply in tagged thread + --offset paging
+        sr_match = self.run_cli(
+            "search", "caveat", "--as", "alpha/dev", "--category", "lesson", "--tag", "auth", "--json"
+        )
+        self.assertEqual(sr_match.returncode, 0, msg=sr_match.stderr)
+        hits = json.loads(sr_match.stdout)
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0]["thread_id"], t1["thread_id"])
+        sr_miss = self.run_cli(
+            "search", "caveat", "--as", "alpha/dev", "--category", "task", "--json"
+        )
+        self.assertEqual(json.loads(sr_miss.stdout), [])
+        sr_p1 = self.run_cli("search", "git", "--as", "alpha/dev", "--limit", "1", "--offset", "0")
+        self.assertIn("showing 1-1 of", sr_p1.stdout)
+
+        # 3. Decisions: overruled hidden by default (--all / --status overruled), tags, --list-tags, limit=25 + offset
+        self.core.create_project(slug="proj-x", name="Project X", repo_path="~/Dev/x")
+        d1 = self.core.log_decision(
+            title="Use SQLite WAL",
+            decision="Enable WAL mode.",
+            scope="project",
+            project_slug="proj-x",
+            origin="user_guided",
+            tags="storage, sqlite",
+        )
+        d2 = self.core.log_decision(
+            title="Private repos",
+            decision="Default to private GH repos.",
+            scope="global",
+            origin="user_guided",
+            tags="git, policy",
+        )
+        d3 = self.core.log_decision(
+            title="Old lint rule",
+            decision="Skip ruff.",
+            scope="global",
+            origin="prime_autonomous",
+            tags="obsolete, lint",
+        )
+        self.core.review_decision(d3["id"], "overruled", notes="Always run ruff.")
+
+        # Default list hides d3 and its tags
+        ds_def = self.run_cli("decisions", "--json")
+        self.assertEqual(ds_def.returncode, 0, msg=ds_def.stderr)
+        self.assertEqual({d["id"] for d in json.loads(ds_def.stdout)}, {d1["id"], d2["id"]})
+        ds_tag = self.run_cli("decisions", "--tag", "sqlite", "--json")
+        self.assertEqual([d["id"] for d in json.loads(ds_tag.stdout)], [d1["id"]])
+
+        dtags_def = self.run_cli("decisions", "--list-tags", "--json")
+        self.assertNotIn("obsolete", [x["tag"] for x in json.loads(dtags_def.stdout)])
+        dtags_all = self.run_cli("decisions", "--all", "--list-tags", "--json")
+        self.assertIn("obsolete", [x["tag"] for x in json.loads(dtags_all.stdout)])
+
+        # --all or --status overruled reveals d3
+        ds_all = self.run_cli("decisions", "--all", "--json")
+        self.assertEqual({d["id"] for d in json.loads(ds_all.stdout)}, {d1["id"], d2["id"], d3["id"]})
+        ds_ov = self.run_cli("decisions", "--status", "overruled", "--json")
+        self.assertEqual([d["id"] for d in json.loads(ds_ov.stdout)], [d3["id"]])
+
+        # Paging on decisions
+        dp1 = self.run_cli("decisions", "--limit", "1", "--offset", "0")
+        dp2 = self.run_cli("decisions", "--limit", "1", "--offset", "1")
+        self.assertIn("showing 1-1 of 2; pass --offset 1 for next page", dp1.stdout)
+        self.assertIn("showing 2-2 of 2", dp2.stdout)
 
 
 FAKE_CLAUDE = """#!/usr/bin/env python3
