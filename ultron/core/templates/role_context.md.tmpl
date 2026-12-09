@@ -52,6 +52,7 @@ Board threads, lessons, and Prime Decisions are **not** force-loaded at spawn or
   - `## Workflows` (reusable procedure)
   - `## Decisions` (decision + revisit trigger)
   - `## Diagnosis` (symptom → root cause)
+- **Tag Hygiene (`--tags`):** Before inventing a new tag, check existing tags (`{{CORE_CMD}} list --as {{AGENT_ID}} --list-tags`) and reuse an existing canonical tag whenever one fits — avoid synonym or plural sprawl (e.g., `revenue` vs. `revenues` vs. `income`).
 
 - **Doorbell:** resolve the target's address with `{{DOORBELL_RESOLVE_CMD}}`, then {{DOORBELL_CALL}}.
 - **Doorbell outside your team:** a parent or child team, or `ultron-prime`, may run on another harness, which your doorbell tool cannot reach. For them run `{{CORE_CMD}} doorbell <target_agent_id> "<message>" --from {{AGENT_ID}}` instead.

@@ -132,7 +132,7 @@ Activate parent teams before child teams so chain-of-command links are live:
    If your harness can launch sessions from the CLI, this starts one session per role and binds their doorbell addresses. Otherwise it prints a launch plan (`--json` for the full specs); carry out its `next_steps`, which end with `activate-team`.
 3. **Dispatch Work to the Team Lead (Orient, Do Not Dump):**
    - Run a quick targeted check for standing rulings or prior lessons relevant to the mission (`decisions --project <slug> --list-tags`, `decisions --scope global --list-tags`, `list --all --visibility global --category lesson --list-tags`, or `search "<topic>" --all`) and cite any applicable decision IDs (`D-...`), constraints, or relevant thread IDs inside the task brief. (Roles do **not** auto-load decisions or board threads at spawn/wakeup.)
-   - Post the mission/task spec on the board with concise topical `--tags`:
+   - Post the mission/task spec on the board with concise topical `--tags` (check existing tags with `list --all --list-tags` first and reuse canonical tags rather than inventing synonyms/plurals):
      ```bash
      python3 ultron/core/core.py new-thread \
        --author ultron-prime \
@@ -190,7 +190,7 @@ If no other Hive teams remain active, cancel your recurring Safety Cron (`manage
     python3 ultron/core/core.py reclassify <thread_id> --as ultron-prime --visibility <personal|team|global> [--team <slug>] [--with-team <slug>] [--owner <agent_id>]
     ```
 - **Prime Decisions Ledger (Decision Memory & Validation Workflow):**
-  - Record significant architectural, product, or policy calls in `ultron/core/decisions/` (Prime-only `log-decision`, supporting `--tags "topic1,topic2"`). Decisions are **never** force-injected at spawn — Prime passes applicable decision IDs/constraints to Team Leads when dispatching, Leads orient specialists in task briefs, and any role can query live rulings on demand (`decisions`, `view-decision`). `decisions` hides `overruled` rulings by default; pass `--all` (or `--status overruled`) to inspect historical overruled rulings.
+  - Record significant architectural, product, or policy calls in `ultron/core/decisions/` (Prime-only `log-decision`, supporting `--tags "topic1,topic2"` — check `decisions --list-tags` first and reuse existing canonical tags to prevent synonym/plural sprawl). Decisions are **never** force-injected at spawn — Prime passes applicable decision IDs/constraints to Team Leads when dispatching, Leads orient specialists in task briefs, and any role can query live rulings on demand (`decisions`, `view-decision`). `decisions` hides `overruled` rulings by default; pass `--all` (or `--status overruled`) to inspect historical overruled rulings.
   - Use `--origin user_guided` (defaults to `approved`) when explicitly directed by the User, and `--origin prime_autonomous` (defaults to `pending_review`) whenever you make a judgment call while the User is away so orchestration keeps moving without losing accountability.
   - When the User returns (or on boot), list pending items (`decisions --pending`), inspect details/rationale (`view-decision <decision_id>`), and apply User feedback via `review-decision`:
     ```bash
