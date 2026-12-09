@@ -4801,6 +4801,86 @@ class ModelPreferencesTestCase(unittest.TestCase):
         for token in ("model-prefs", "set-model-pref", "remove-model-pref", "add-provider", "remove-provider", "--provider"):
             self.assertIn(token, res.stdout)
 
+    def test_set_model_repairs_legacy_tier_hive_end_to_end(self) -> None:
+        # Scaffold two old-format teams with symbolic tiers / legacy aliases on disk
+        for slug, t_model, roles in [
+            ("legacy-a", "medium", [("lead", "large"), ("dev", "flash")]),
+            ("legacy-b", "small", [("lead", "pro")]),
+        ]:
+            t_dir = self.root / "ultron" / "hive" / slug
+            t_dir.mkdir(parents=True, exist_ok=True)
+            (t_dir / "AGENTS.md").write_text(f"# {slug}\n", encoding="utf-8")
+            (t_dir / "team.json").write_text(
+                json.dumps(
+                    {
+                        "slug": slug,
+                        "name": slug.upper(),
+                        "mission": "Legacy team",
+                        "layer": 1,
+                        "parent_team": None,
+                        "default_model": t_model,
+                        "workspace_mode": "inherit",
+                        "hive_path": f"ultron/hive/{slug}",
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            for r_slug, r_model in roles:
+                r_dir = t_dir / "roles" / r_slug
+                (r_dir / "workspace").mkdir(parents=True, exist_ok=True)
+                (r_dir / "AGENTS.md").write_text(f"# {slug}/{r_slug}\n", encoding="utf-8")
+                (r_dir / "role.json").write_text(
+                    json.dumps(
+                        {
+                            "agent_id": f"{slug}/{r_slug}",
+                            "role": r_slug,
+                            "title": r_slug.title(),
+                            "responsibilities": "Work",
+                            "model": r_model,
+                            "write_tools": True,
+                            "mcp_tools": True,
+                            "role_path": f"ultron/hive/{slug}/roles/{r_slug}",
+                            "team_slug": slug,
+                        },
+                        indent=2,
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+
+        # verify() fails loud on legacy symbolic tiers
+        with self.assertRaisesRegex(ValueError, "Invalid runtime model"):
+            self.core.verify()
+
+        # Writing another legacy tier stays forbidden
+        with self.assertRaisesRegex(ValueError, "Invalid runtime model"):
+            self.core.set_model("legacy-a", "large")
+
+        # Per-role repair works even while legacy-a/lead and legacy-b still hold legacy tiers
+        res_role = self.run_cli("set-model", "legacy-a", "--role", "dev", "gemini-4-hydrogen-medium")
+        self.assertEqual(res_role.returncode, 0, res_role.stderr)
+        dev_data = json.loads(
+            (self.root / "ultron" / "hive" / "legacy-a" / "roles" / "dev" / "role.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(dev_data["model"], "gemini-4-hydrogen-medium")
+
+        # Team-wide repair works even while legacy-b still holds legacy tiers
+        res_team_a = self.run_cli("set-model", "legacy-a", "inherit")
+        self.assertEqual(res_team_a.returncode, 0, res_team_a.stderr)
+
+        # verify() still fails loud until legacy-b is also repaired
+        with self.assertRaisesRegex(ValueError, "Invalid runtime model"):
+            self.core.verify()
+
+        res_team_b = self.run_cli("set-model", "legacy-b", "gemini-4-neon-medium")
+        self.assertEqual(res_team_b.returncode, 0, res_team_b.stderr)
+
+        verified = self.core.verify()
+        self.assertTrue(verified["ok"])
+        self.assertEqual(verified["teams"], 2)
+
 
 class DoorbellVerificationTestCase(unittest.TestCase):
     """Verify opt-in post-doorbell activity verification across all harness adapters."""

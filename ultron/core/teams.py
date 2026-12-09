@@ -536,7 +536,7 @@ class TeamsMixin:
         clean_model = "" if clear else normalize_model(model)
         iso = now_iso()
         with self._lock(exclusive=True):
-            teams_by_slug, _, _ = self._scan_state_unlocked()
+            teams_by_slug, _, _ = self._scan_state_unlocked(allow_legacy_models=True)
             team_obj = teams_by_slug.get(clean_team)
             if not team_obj:
                 raise ValueError(f"Team '{clean_team}' does not exist.")
@@ -557,7 +557,7 @@ class TeamsMixin:
                     role_manifest["model"] = clean_model
                 role_manifest["updated_at"] = iso
                 atomic_write_json(role_manifest_path, role_manifest)
-                _, agents_after, _ = self._scan_state_unlocked()
+                _, agents_after, _ = self._scan_state_unlocked(allow_legacy_models=True)
                 return agents_after[f"{clean_team}/{clean_role}"]
 
             manifest_path = team_dir / "team.json"
@@ -571,7 +571,7 @@ class TeamsMixin:
                 r_manifest["model"] = clean_model
                 r_manifest["updated_at"] = iso
                 atomic_write_json(r_manifest_path, r_manifest)
-            teams_after, _, _ = self._scan_state_unlocked()
+            teams_after, _, _ = self._scan_state_unlocked(allow_legacy_models=True)
             return teams_after[clean_team]
 
     def get_team(self, slug: str) -> Optional[Dict[str, Any]]:

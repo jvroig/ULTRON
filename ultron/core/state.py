@@ -16,10 +16,12 @@ except ImportError:  # pragma: no cover - non-POSIX fallback
 
 from .adapters import HARNESS_ADAPTERS, resolve_harness_or_blank
 from .constants import (
+    BLUEPRINT_TIERS,
     CORE_DIR,
     DEFAULT_MODEL,
     DEFAULT_REPO_ROOT,
     DEFAULT_TEAM_LIFESPAN,
+    LEGACY_MODEL_ALIAS_NAMES,
     MODEL_PREFS_ENV,
     PRIME_ID,
     SESSIONS_BACKUP_COUNT,
@@ -188,8 +190,19 @@ class StateBase:
     # Recursive N-Layer Hive Discovery (team.json & role.json)
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _read_manifest_model(
+        raw_val: Any, context: str, allow_legacy_models: bool
+    ) -> str:
+        if allow_legacy_models:
+            cleaned = str(raw_val or DEFAULT_MODEL).strip().lower()
+            if cleaned in BLUEPRINT_TIERS or cleaned in LEGACY_MODEL_ALIAS_NAMES:
+                return cleaned
+        return normalize_model(raw_val, context)
+
     def _scan_state_unlocked(
         self,
+        allow_legacy_models: bool = False,
     ) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]]]:
         """
         Walk ultron/hive/ recursively to load all persistent teams and roles,
@@ -255,8 +268,10 @@ class StateBase:
                     f"Team '{slug}' parent_team '{stored_parent}' mismatches directory parent '{expected_parent}'."
                 )
 
-            model = normalize_model(
-                raw_t.get("default_model", DEFAULT_MODEL), f"'{t_manifest}'"
+            model = self._read_manifest_model(
+                raw_t.get("default_model", DEFAULT_MODEL),
+                f"'{t_manifest}'",
+                allow_legacy_models,
             )
             ws = str(raw_t.get("workspace_mode") or "inherit").strip().lower()
             if ws not in VALID_WORKSPACES:
@@ -322,7 +337,11 @@ class StateBase:
                             f"Role directory '{role_dir.name}' mismatches role.json role '{r_slug}'."
                         )
                     aid = f"{slug}/{r_slug}"
-                    r_model = normalize_model(raw_r.get("model") or model, f"'{r_manifest}'")
+                    r_model = self._read_manifest_model(
+                        raw_r.get("model") or model,
+                        f"'{r_manifest}'",
+                        allow_legacy_models,
+                    )
                     raw_r_harness = str(raw_r.get("harness") or "").strip()
                     if raw_r_harness and raw_r_harness not in HARNESS_ADAPTERS:
                         raise ValueError(f"Invalid harness '{raw_r_harness}' in '{r_manifest}'.")
