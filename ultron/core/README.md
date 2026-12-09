@@ -26,7 +26,7 @@ ultron/
 │   ├── worktrees.py             # Git worktree planning, provisioning, rollback, and teardown
 │   ├── teams.py                 # Team/role creation, configuration, campaign status, and directory
 │   ├── lifecycle.py             # Spawn rendering, activation, spawn/stop, liveness, and doorbell
-│   ├── board.py                 # Append-only JSONL message board, visibility, digest, and search
+│   ├── board.py                 # Append-only JSONL message board, visibility, and search
 │   ├── decisions.py             # Append-only JSONL Prime Decisions log and review workflow
 │   ├── engine.py                # UltronCore domain mixin composition, verify(), and get_stats()
 │   ├── cli_parser.py            # CLI argument parser, help footer, and --skill quick-reference

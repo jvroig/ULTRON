@@ -78,6 +78,7 @@ Keep `BLUEPRINT_TIERS = ("small", "medium", "large")` **strictly** for:
   5. Otherwise raise `ValueError` with `source` context and `MODEL_ID_RE.pattern`.
 
 > **Implementation note:** Because `"small"`, `"medium"`, `"large"`, `"flash_lite"`, `"flash"`, and `"pro"` all match `MODEL_ID_RE`, step 3 MUST run before step 4.
+> **Legacy hive migration:** When repairing an existing old-format hive whose manifests still hold legacy symbolic tier names, `set-model` passes `allow_legacy_models=True` to `_scan_state_unlocked()` so operators can migrate teams/roles forward via CLI while still rejecting legacy values as new writes and keeping `verify`/`spawn-team` fail-loud.
 
 ### 4.2 Adapter Passthrough
 All 6 adapters pass explicit model IDs natively and omit model flags when `model == "inherit"`:

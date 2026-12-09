@@ -16,7 +16,7 @@ ultron/core/
 ├── constants.py             # Layer 0 (~140L): Path constants, regexes, enums, env vars, HARNESS_TOOLS, PRIME_ONLY_COMMANDS
 ├── fs_io.py                 # Layer 1 (~75L):  _fsync_dir, atomic_write_json, atomic_write_text, append_jsonl_event
 ├── utils.py                 # Layer 1 (~260L): ID/time helpers, templating, model resolvers, slug/subpath/agent validation, guideline detection
-├── formatters.py            # Layer 2 (~450L): All format_* functions, _truncate_utf8_bytes, render_view_with_spill
+├── formatters.py            # Layer 2 (~450L): All format_* functions, render_view_with_spill
 ├── turn_worker.py           # Layer 2 (~310L): _ACTIVE_RUNTIME_DIR, _with_runtime_dir, get_active_runtime_dir, drain_turn_worker, watch_turn_queues, _read_turns_log_tail
 ├── adapters/
 │   ├── __init__.py          # Layer 3 (~65L):  HARNESS_ADAPTERS, resolve_harness, resolve_harness_or_blank, harness_adapter + class re-exports
@@ -32,7 +32,7 @@ ultron/core/
 ├── worktrees.py             # Layer 4 (~300L): WorktreesMixin (_git_run, worktree plan/preflight/provision/rollback/teardown)
 ├── teams.py                 # Layer 4 (~700L): TeamsMixin (register_prime, create_team, add_role, set_*, get/list teams & agents, set_campaign, directory)
 ├── lifecycle.py             # Layer 4 (~750L): LifecycleMixin (render_spawn, activate_*, spawn_team, stop_team, probe_liveness, doorbell, prepare_disable, disable_*, remove_team)
-├── board.py                 # Layer 4 (~875L): BoardMixin (visibility, digest, JSONL thread folding, thread CRUD, export, search, status, reclassify)
+├── board.py                 # Layer 4 (~765L): BoardMixin (visibility, JSONL thread folding, thread CRUD, export, search, status, reclassify)
 ├── decisions.py             # Layer 4 (~405L): DecisionsMixin (_format_spawn_context_block, JSONL decision folding, log/review/get/list_decisions)
 ├── engine.py                # Layer 5 (~180L): UltronCore class composition + verify() + get_stats()
 ├── cli_parser.py            # Layer 5 (~770L): AGENT_HELP_FOOTER, SKILL_QUICK_REFERENCE, build_parser()
@@ -74,7 +74,7 @@ Layer 7: core (facade + __main__) -> Layers 0..6
 ```
 
 **Verified DAG invariants:**
-- `board.py` calls `_truncate_utf8_bytes` and `format_thread_markdown`; placing `formatters.py` at Layer 2 keeps this edge strictly downward.
+- `board.py` calls `format_thread_markdown`; placing `formatters.py` at Layer 2 keeps this edge strictly downward.
 - Every `UltronCore` reference in `adapters/*` is a type annotation only (`from __future__ import annotations`, guarded under `if TYPE_CHECKING:`). Zero runtime dependency from `adapters/` to `engine.py`.
 - `ultron/core/__init__.py` contains ONLY a module docstring (no eager imports), so importing any leaf module (`ultron.core.constants`, `ultron.core.web`, etc.) never triggers full package loading or import cycles.
 
