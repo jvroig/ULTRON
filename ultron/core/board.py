@@ -1,4 +1,4 @@
-"""Append-only JSONL message board, visibility rules, digest, search, and export."""
+"""Append-only JSONL message board, visibility rules, search, and export."""
 
 from __future__ import annotations
 
@@ -9,13 +9,11 @@ import re
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
 from .constants import (
-    DEFAULT_CONTEXT_DIGEST_MAX_BYTES,
-    EMPTY_CONTEXT_DIGEST,
     PRIME_ID,
     VALID_THREAD_STATUSES,
     VALID_VISIBILITIES,
 )
-from .formatters import _truncate_utf8_bytes, format_thread_markdown
+from .formatters import format_thread_markdown
 from .fs_io import append_jsonl_event, atomic_write_text
 from .utils import (
     generate_event_id,
@@ -66,112 +64,6 @@ class BoardMixin:
             owner = (thread_obj.get("owner_agent") or "").lower()
             return viewer_id.lower() == owner
         return False
-
-    @classmethod
-    def _build_active_context_digest(
-        cls,
-        agent_id: str,
-        all_threads: List[Dict[str, Any]],
-        max_bytes: int = DEFAULT_CONTEXT_DIGEST_MAX_BYTES,
-    ) -> str:
-        if max_bytes < 0:
-            raise ValueError("max_bytes must be >= 0.")
-        if max_bytes == 0:
-            return ""
-
-        open_team = [
-            t
-            for t in all_threads
-            if (t.get("visibility") or "").lower() == "team"
-            and (t.get("status") or "").lower() == "open"
-            and cls._can_access_thread(agent_id, False, t)
-        ]
-        personal_lessons = [
-            t
-            for t in all_threads
-            if (t.get("visibility") or "").lower() == "personal"
-            and (t.get("category") or "").lower() == "lesson"
-            and cls._can_access_thread(agent_id, False, t)
-        ]
-        global_lessons = [
-            t
-            for t in all_threads
-            if (t.get("visibility") or "").lower() == "global"
-            and (t.get("category") or "").lower() == "lesson"
-        ]
-
-        sections: List[Tuple[str, List[str]]] = []
-        if open_team:
-            team_lines = []
-            for t in open_team:
-                posts = t.get("posts") or []
-                post_count = t.get("post_count", len(posts))
-                last_author = posts[-1]["author"] if posts else t.get("author", "")
-                team_lines.append(
-                    f"- `{t['id']}` [{t['category']}] {t['title']} ({post_count} posts, last: @{last_author})"
-                )
-            sections.append(("### Open Team Threads", team_lines))
-        if personal_lessons:
-            sections.append(
-                (
-                    "### Personal Lessons",
-                    [f"- `{t['id']}` {t['title']}" for t in personal_lessons],
-                )
-            )
-        if global_lessons:
-            sections.append(
-                (
-                    "### Global Lessons",
-                    [f"- `{t['id']}` {t['title']}" for t in global_lessons],
-                )
-            )
-
-        if not sections:
-            if len(EMPTY_CONTEXT_DIGEST.encode("utf-8")) <= max_bytes:
-                return EMPTY_CONTEXT_DIGEST
-            return _truncate_utf8_bytes(EMPTY_CONTEXT_DIGEST, max_bytes)
-
-        total_items = sum(len(items) for _, items in sections)
-        rendered_items = 0
-        out_lines: List[str] = []
-        truncated = False
-
-        for header, items in sections:
-            header_prefix: List[str] = []
-            if out_lines:
-                header_prefix.append("")
-            header_prefix.append(header)
-
-            for item_idx, item_line in enumerate(items):
-                remaining_after = total_items - (rendered_items + 1)
-                candidate_lines = (
-                    out_lines + (header_prefix if item_idx == 0 else []) + [item_line]
-                )
-                candidate_text = "\n".join(candidate_lines)
-                footer = f"\n... (+{remaining_after} more)" if remaining_after > 0 else ""
-                if len((candidate_text + footer).encode("utf-8")) <= max_bytes:
-                    if item_idx == 0:
-                        out_lines.extend(header_prefix)
-                    out_lines.append(item_line)
-                    rendered_items += 1
-                else:
-                    truncated = True
-                    break
-            if truncated:
-                break
-
-        if truncated:
-            omitted = total_items - rendered_items
-            footer_line = f"... (+{omitted} more)"
-            if out_lines:
-                result = "\n".join(out_lines) + "\n" + footer_line
-            else:
-                result = footer_line
-            if len(result.encode("utf-8")) > max_bytes:
-                return _truncate_utf8_bytes(result, max_bytes)
-            return result
-
-        return "\n".join(out_lines)
 
     def _resolve_thread_path_unlocked(self, thread_ref: str | int) -> Optional[Path]:
         raw = str(thread_ref).strip()

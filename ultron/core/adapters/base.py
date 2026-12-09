@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Tuple
 
-from ..constants import DEFAULT_DOORBELL_POLL_INTERVAL, DEFAULT_DOORBELL_VERIFY_TIMEOUT, EMPTY_CONTEXT_DIGEST
+from ..constants import DEFAULT_DOORBELL_POLL_INTERVAL, DEFAULT_DOORBELL_VERIFY_TIMEOUT
 from ..utils import render_template
 
 if TYPE_CHECKING:
@@ -133,7 +133,6 @@ class HarnessAdapter:
                 "DOORBELL_CALL": self.doorbell_call_for(core, ctx),
                 "TOOL_DOORBELL": self.tools["doorbell"],
                 "CRON_TOOL": self.cron_tool,
-                "ACTIVE_CONTEXT_DIGEST": ctx.get("active_context_digest", EMPTY_CONTEXT_DIGEST),
                 "PROJECT_DECISIONS_BLOCK": ctx.get("project_decisions_block", ""),
                 "CHARTERS_BLOCK": self.charters_block(ctx),
             },

@@ -4509,141 +4509,18 @@ class StashTier1ContextHygieneTests(unittest.TestCase):
         self.assertIn("--summary", out)
         self.assertIn("--full", out)
 
-    def test_startup_context_digest_empty_state_and_lesson_template(self) -> None:
+    def test_role_context_has_lesson_template_and_no_static_digest(self) -> None:
         specs = self.core.render_spawn("alpha", role="dev", harness="antigravity")
         self.assertEqual(len(specs), 1)
         role_ctx = specs[0]["role_context"]
-        self.assertIn("## Active Context Digest\n(No open team threads or prior lessons yet.)", role_ctx)
-        # AC-11: 4-section structured lesson template
+        self.assertNotIn("## Active Context Digest", role_ctx)
+        self.assertNotIn("{{ACTIVE_CONTEXT_DIGEST}}", role_ctx)
+        self.assertFalse(hasattr(UltronCore, "_build_active_context_digest"))
+        # 4-section structured lesson template remains intact
         self.assertIn("## Key facts", role_ctx)
         self.assertIn("## Workflows", role_ctx)
         self.assertIn("## Decisions", role_ctx)
         self.assertIn("## Diagnosis", role_ctx)
-
-    def test_startup_context_digest_populated_and_visibility_isolation(self) -> None:
-        # Open alpha team thread with reply
-        t_open = self.core.create_thread(
-            author="alpha/lead",
-            title="Alpha Open Task",
-            category="task",
-            content="Start",
-            visibility="team",
-            team_slug="alpha",
-        )
-        self.core.add_post(thread_id=t_open["thread_id"], author="alpha/dev", content="Working")
-
-        # Resolved alpha team thread (must be excluded)
-        t_resolved = self.core.create_thread(
-            author="alpha/lead",
-            title="Alpha Resolved Task",
-            category="task",
-            content="Done",
-            visibility="team",
-            team_slug="alpha",
-        )
-        self.core.set_thread_status(t_resolved["thread_id"], "resolved", as_agent="alpha/lead")
-
-        # Shared cross-team thread (beta <-> alpha, must appear in alpha)
-        t_shared = self.core.create_thread(
-            author="beta/lead",
-            title="Shared Beta-Alpha Handoff",
-            category="spec",
-            content="Cross-team",
-            visibility="team",
-            team_slug="beta",
-            with_team="alpha",
-        )
-
-        # Private beta team thread (must NOT leak to alpha)
-        t_beta_only = self.core.create_thread(
-            author="beta/lead",
-            title="Beta Secret Roadmap",
-            category="task",
-            content="Secret",
-            visibility="team",
-            team_slug="beta",
-        )
-
-        # Personal lessons for alpha/dev and alpha/qa
-        t_dev_lesson = self.core.create_thread(
-            author="alpha/dev",
-            title="Dev Private Lesson",
-            category="lesson",
-            content="## Key facts\n- Dev only",
-            visibility="personal",
-        )
-        t_qa_lesson = self.core.create_thread(
-            author="alpha/qa",
-            title="QA Private Lesson",
-            category="lesson",
-            content="## Key facts\n- QA only",
-            visibility="personal",
-        )
-
-        # Global lesson
-        t_global_lesson = self.core.create_thread(
-            author="ultron-prime",
-            title="Global Testing Standard",
-            category="lesson",
-            content="## Workflows\n- Always run -W error",
-            visibility="global",
-        )
-
-        specs_by_role = {
-            s["role"]: s["role_context"]
-            for s in self.core.render_spawn("alpha", harness="antigravity")
-        }
-        dev_ctx = specs_by_role["dev"]
-        qa_ctx = specs_by_role["qa"]
-
-        # AC-8: Open team threads (with post count & last author), shared thread, personal lesson, global lesson
-        self.assertIn(f"`{t_open['thread_id']}` [task] Alpha Open Task (2 posts, last: @alpha/dev)", dev_ctx)
-        self.assertIn(f"`{t_shared['thread_id']}` [spec] Shared Beta-Alpha Handoff (1 posts, last: @beta/lead)", dev_ctx)
-        self.assertIn(f"`{t_dev_lesson['thread_id']}` Dev Private Lesson", dev_ctx)
-        self.assertIn(f"`{t_global_lesson['thread_id']}` Global Testing Standard", dev_ctx)
-
-        # Resolved thread excluded
-        self.assertNotIn("Alpha Resolved Task", dev_ctx)
-
-        # AC-9: Strict visibility isolation
-        self.assertNotIn("QA Private Lesson", dev_ctx)
-        self.assertNotIn("Beta Secret Roadmap", dev_ctx)
-        self.assertIn(f"`{t_qa_lesson['thread_id']}` QA Private Lesson", qa_ctx)
-        self.assertNotIn("Dev Private Lesson", qa_ctx)
-        self.assertNotIn(t_beta_only["thread_id"], qa_ctx)
-
-    def test_startup_context_digest_strict_utf8_byte_cap(self) -> None:
-        # Create 60 open team threads with multi-byte UTF-8 titles (CJK, em-dash, emoji)
-        for i in range(60):
-            self.core.create_thread(
-                author="alpha/lead",
-                title=f"任务 #{i:02d} — 🚀 上下文卫生测试与字节上限验证",
-                category="task",
-                content="body",
-                visibility="team",
-                team_slug="alpha",
-            )
-
-        all_threads = self.core._load_all_threads_unlocked()
-        digest = UltronCore._build_active_context_digest("alpha/dev", all_threads)
-        digest_bytes = digest.encode("utf-8")
-        self.assertLessEqual(len(digest_bytes), 4096)
-        # Valid UTF-8 round-trip
-        self.assertEqual(digest_bytes.decode("utf-8"), digest)
-
-        # Exact omitted count K matches 60 - rendered item lines
-        item_lines = [ln for ln in digest.splitlines() if ln.startswith("- `")]
-        expected_omitted = 60 - len(item_lines)
-        self.assertGreater(expected_omitted, 0)
-        self.assertTrue(
-            digest.endswith(f"... (+{expected_omitted} more)"),
-            f"Expected exact omitted footer '(+{expected_omitted} more)', got tail: {digest[-80:]!r}",
-        )
-
-        # Edge cases: max_bytes == 0 and negative max_bytes
-        self.assertEqual(UltronCore._build_active_context_digest("alpha/dev", all_threads, max_bytes=0), "")
-        with self.assertRaises(ValueError):
-            UltronCore._build_active_context_digest("alpha/dev", all_threads, max_bytes=-1)
 
 
 class ModelPreferencesTestCase(unittest.TestCase):

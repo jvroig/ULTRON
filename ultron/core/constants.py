@@ -11,8 +11,6 @@ DEFAULT_REPO_ROOT = ULTRON_DIR.parent
 TEMPLATES_DIR = CORE_DIR / "templates"
 
 DEFAULT_VIEW_MAX_CHARS = 20000
-DEFAULT_CONTEXT_DIGEST_MAX_BYTES = 4096
-EMPTY_CONTEXT_DIGEST = "(No open team threads or prior lessons yet.)"
 VIEW_SUMMARY_PREVIEW_MAX_CHARS = 200
 
 SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$")

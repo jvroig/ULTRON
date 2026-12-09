@@ -101,7 +101,6 @@ class LifecycleMixin:
             project_decisions_block = self._format_spawn_context_block(
                 bound_proj, relevant_decisions
             )
-            all_threads = self._load_all_threads_unlocked()
 
         specs: List[Dict[str, Any]] = []
 
@@ -142,7 +141,6 @@ class LifecycleMixin:
                 effective_target_repo = r.get("target_repo") or ""
 
             role_adapter = harness_adapter(r.get("raw_harness") or default_harness)
-            active_context_digest = self._build_active_context_digest(aid, all_threads)
             ctx: Dict[str, Any] = {
                 "agent_id": aid,
                 "role": r,
@@ -154,7 +152,6 @@ class LifecycleMixin:
                 "role_workspace_rel": role_ws_rel,
                 "role_charter": role_charter,
                 "inherited_charters": inherited_charters,
-                "active_context_digest": active_context_digest,
                 "project_decisions_block": project_decisions_block,
                 "routing_summary": routing_summary,
                 "read_only": not bool(r["write_tools"]),

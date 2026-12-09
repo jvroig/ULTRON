@@ -179,15 +179,6 @@ def format_scope_badge(t: Mapping[str, Any]) -> str:
     return "global"
 
 
-def _truncate_utf8_bytes(text: str, max_bytes: int) -> str:
-    if max_bytes <= 0:
-        return ""
-    encoded = text.encode("utf-8")
-    if len(encoded) <= max_bytes:
-        return text
-    return encoded[:max_bytes].decode("utf-8", errors="ignore")
-
-
 def _slice_thread_posts(
     posts: Sequence[Mapping[str, Any]], tail: Optional[int]
 ) -> Tuple[List[Mapping[str, Any]], int]:
