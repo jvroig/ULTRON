@@ -34,7 +34,6 @@ class OpenCodeAdapter(HarnessAdapter):
 
     name = "opencode"
     tools = HARNESS_TOOLS["opencode"]
-    cron_tool = "host-cron (monitored by ULTRON PRIME's Safety Cron)"
     launches_from_cli = True
 
     @staticmethod

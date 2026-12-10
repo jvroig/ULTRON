@@ -81,6 +81,16 @@ class HarnessAdapter:
 
     cron_tool: str = ""
 
+    def campaign_cron_instruction(self) -> str:
+        """Render the Wakeup Check campaign heartbeat instruction for this harness."""
+        if self.cron_tool:
+            return f'If `"campaign": "active"`, arm your safety cron now (tool: `{self.cron_tool}`).'
+        return (
+            'If `"campaign": "active"`, this harness has no in-session cron tool — '
+            "your liveness is monitored externally by ULTRON PRIME's Safety Cron; "
+            "end your turn cleanly without polling when done."
+        )
+
     def doorbell_call(self) -> str:
         raise NotImplementedError
 
@@ -132,7 +142,7 @@ class HarnessAdapter:
                 "DOORBELL_RESOLVE_CMD": self.doorbell_resolve_cmd(core),
                 "DOORBELL_CALL": self.doorbell_call_for(core, ctx),
                 "TOOL_DOORBELL": self.tools["doorbell"],
-                "CRON_TOOL": self.cron_tool,
+                "CAMPAIGN_CRON_INSTRUCTION": self.campaign_cron_instruction(),
                 "PROJECT_CONTEXT_BLOCK": ctx.get("project_context_block", ""),
                 "CHARTERS_BLOCK": self.charters_block(ctx),
             },
@@ -140,8 +150,9 @@ class HarnessAdapter:
 
     def read_only_note(self, core: "UltronCore") -> str:
         t = self.tools
+        mut_tools = f"`{t['write']}`" if t["write"] == t["edit"] else f"`{t['write']}` or `{t['edit']}`"
         return (
-            f"\n- **[READ-ONLY ROLE MODE]:** Do NOT call `{t['write']}` or `{t['edit']}` on repository source code. "
+            f"\n- **[READ-ONLY ROLE MODE]:** Do NOT call {mut_tools} on repository source code. "
             f"Use `{t['shell']}` strictly for `{self.core_cmd(core)}` board operations and non-mutating inspection/test commands."
         )
 
