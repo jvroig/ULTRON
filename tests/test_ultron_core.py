@@ -3671,8 +3671,9 @@ class QueuedTurnHarnessesTestCase(unittest.TestCase):
             self.assertIn("-m", dev_boot["args"])
             self.assertEqual(dev_boot["args"][dev_boot["args"].index("-m") + 1], "gpt-5.2-codex")
             self.assertIn('model_reasoning_effort="high"', dev_boot["args"])
+            self.assertIn("sandbox_workspace_write.network_access=true", dev_boot["args"])
 
-            # Doorbell resumes with captured thread_id AND preserves -C, -s workspace-write, --add-dir
+            # Doorbell resumes with captured thread_id AND preserves -C, -s workspace-write, --add-dir, network_access
             self.core.doorbell("cdx-pod/dev", "codex follow-up", sender="ultron-prime")
             all_recs = self._wait_for_log_count(log_path, 4)
             resumes = [r for r in all_recs if "resume" in r["args"]]
@@ -3681,10 +3682,87 @@ class QueuedTurnHarnessesTestCase(unittest.TestCase):
             self.assertIn("-s", resumes[0]["args"])
             self.assertEqual(resumes[0]["args"][resumes[0]["args"].index("-s") + 1], "workspace-write")
             self.assertIn("--add-dir", resumes[0]["args"])
+            self.assertIn("sandbox_workspace_write.network_access=true", resumes[0]["args"])
             self.assertIn("codex follow-up", resumes[0]["args"][-1])
 
             stopped = self.core.stop_team("cdx-pod")
             self.assertEqual(stopped["status"], "disabled")
+
+    def test_codex_network_opt_out_and_role_context_templates(self) -> None:
+        (self.target_repo / "AGENTS.md").write_text("# Target Guidelines\n", encoding="utf-8")
+        self.core.create_team(
+            slug="ctx-ext",
+            name="Context Ext",
+            mission="Verify role_context rendering across queued-turn harnesses",
+            default_model="inherit",
+            harness="codex",
+            target_repo=str(self.target_repo),
+        )
+        self.core.add_role("ctx-ext", role="qa", title="QA", responsibilities="Audit", write_tools=False)
+        self.core.add_role("ctx-ext", role="ds", title="DSH", responsibilities="Audit", harness="dsh", write_tools=False)
+        self.core.add_role("ctx-ext", role="pi", title="Pi", responsibilities="Code", harness="pi", write_tools=True)
+
+        fake_bin = self._make_fake_cli("codex", self.root / "fake_ctx.log")
+        # 1. Default ULTRON_CODEX_NETWORK_ACCESS enables network_access=true; ULTRON_CODEX_NETWORK_ACCESS=0 omits it
+        with mock.patch.dict(os.environ, {"ULTRON_CODEX_BIN": str(fake_bin), "ULTRON_CODEX_NETWORK_ACCESS": "0"}):
+            cx_specs_off = self.core.render_spawn("ctx-ext", harness="codex")
+            qa_spec_off = [s for s in cx_specs_off if s["role"] == "qa"][0]
+            self.assertFalse(qa_spec_off["network_access"])
+            from ultron.core.core import CodexAdapter
+
+            qa_meta_off = CodexAdapter()._prepare_worker_config(
+                self.core, qa_spec_off, self.root / "w_off", "sid-off"
+            )
+            self.assertFalse(qa_meta_off["network_access"])
+            self.assertNotIn("sandbox_workspace_write.network_access=true", qa_meta_off["boot_cmd"])
+            self.assertNotIn("sandbox_workspace_write.network_access=true", qa_meta_off["resume_cmd"])
+
+        with mock.patch.dict(os.environ, {"ULTRON_CODEX_BIN": str(fake_bin)}):
+            cx_specs = self.core.render_spawn("ctx-ext", harness="codex")
+            dsh_specs = self.core.render_spawn("ctx-ext", harness="dsh")
+            pi_specs = self.core.render_spawn("ctx-ext", harness="pi")
+
+            qa_spec = [s for s in cx_specs if s["role"] == "qa"][0]
+            lead_spec = [s for s in cx_specs if s["role"] == "lead"][0]
+            ds_ro_spec = [s for s in dsh_specs if s["role"] == "ds"][0]
+            pi_rw_spec = [s for s in pi_specs if s["role"] == "pi"][0]
+
+            self.assertTrue(qa_spec["network_access"])
+            # Read-only Codex/DSH pin cwd to ultron_root and explain Dual-Directory Read-Only Rule consistently
+            self.assertEqual(Path(qa_spec["cwd"]).resolve(), self.root.resolve())
+            self.assertEqual(Path(ds_ro_spec["cwd"]).resolve(), self.root.resolve())
+            self.assertEqual(Path(lead_spec["cwd"]).resolve(), self.target_repo.resolve())
+
+            for sp in (qa_spec, lead_spec, ds_ro_spec, pi_rw_spec):
+                rc_text = sp["role_context"]
+                self.assertNotIn("(tool: ``)", rc_text)
+                self.assertIn("monitored externally by ULTRON PRIME's Safety Cron", rc_text)
+                self.assertNotIn("- **Target Project Repository:** - **Target Repository", rc_text)
+                self.assertIn("- **Target Project Repository:** `", rc_text)
+                role_ws = str((Path(sp["role_dir"]) / "workspace").resolve())
+                self.assertIn(f"- **Private Scratch Workspace:** `{role_ws}`", rc_text)
+                self.assertIn("AGENTS.md", rc_text)
+
+            # Read-only Codex & DSH report ultron_root as Shell Commands Start In + Dual-Directory Read-Only Rule
+            self.assertIn(f"- **Shell Commands Start In:** `{self.root.resolve()}`", qa_spec["role_context"])
+            self.assertIn("Dual-Directory Read-Only Rule", qa_spec["role_context"])
+            self.assertIn(f"- **Shell Commands Start In:** `{self.root.resolve()}`", ds_ro_spec["role_context"])
+            self.assertIn("Dual-Directory Read-Only Rule", ds_ro_spec["role_context"])
+            # Codex read-only notice deduplicates identical write/edit tool names
+            self.assertIn("Do NOT call `apply_patch` on repository source code.", qa_spec["role_context"])
+            self.assertNotIn("`apply_patch` or `apply_patch`", qa_spec["role_context"])
+            # Read-write roles still start in target_repo
+            self.assertIn(f"- **Shell Commands Start In:** `{self.target_repo.resolve()}`", lead_spec["role_context"])
+            self.assertIn(f"- **Shell Commands Start In:** `{self.target_repo.resolve()}`", pi_rw_spec["role_context"])
+
+            # Local HQ repo renders cleanly without duplicate Target Repository bullet
+            self.core.create_team(slug="ctx-hq", name="HQ", mission="Local", harness="codex")
+            hq_spec = self.core.render_spawn("ctx-hq", harness="codex")[0]
+            self.assertIn(
+                f"- **Target Project Repository:** Local ULTRON Repository (`{self.root.resolve()}`",
+                hq_spec["role_context"],
+            )
+            self.assertNotIn("- **Target Project Repository:** - **Target Repository", hq_spec["role_context"])
 
     def test_mixed_team_combining_pi_dsh_and_codex(self) -> None:
         pi_log = self.root / "mix_pi.log"
@@ -3872,8 +3950,22 @@ class QueuedTurnHarnessesTestCase(unittest.TestCase):
             live_w = self.core.probe_liveness("diag-pod")
             self.assertEqual(live_w["agents"]["diag-pod/lead"]["state"], "alive")
             self.assertEqual(live_w["agents"]["diag-pod/lead"]["detail"], "working (queued=1)")
+
+            # 2b) Active turn item still in queue/ is excluded from pending count while working
+            meta["active_turn_item"] = "0001_pending.json"
+            meta_path.write_text(json.dumps(meta), encoding="utf-8")
+            live_active_only = self.core.probe_liveness("diag-pod")
+            self.assertEqual(live_active_only["agents"]["diag-pod/lead"]["detail"], "working")
+
+            (queue_dir / "0002_waiting.json").write_text('{"prompt": "queued behind active"}', encoding="utf-8")
+            live_active_plus_one = self.core.probe_liveness("diag-pod")
+            self.assertEqual(live_active_plus_one["agents"]["diag-pod/lead"]["detail"], "working (queued=1)")
+
+            meta["active_turn_item"] = None
+            meta_path.write_text(json.dumps(meta), encoding="utf-8")
             pid_path.unlink(missing_ok=True)
             (queue_dir / "0001_pending.json").unlink(missing_ok=True)
+            (queue_dir / "0002_waiting.json").unlink(missing_ok=True)
 
             # 3) Missing external session ID on resume persists last_exit_code=1 & last_finished_at
             meta["boot_done"] = True

@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Tuple
 from .. import turn_worker as _turn_worker
 from ..constants import (
     CODEX_BIN_ENV,
+    CODEX_NETWORK_ACCESS_ENV,
     CORE_DIR,
     DEFAULT_DOORBELL_POLL_INTERVAL,
     DEFAULT_DOORBELL_VERIFY_TIMEOUT,
@@ -36,6 +37,7 @@ from ..turn_worker import (
     spawn_turn_worker_process,
 )
 from ..utils import (
+    detect_target_repo_guidelines,
     now_iso,
     resolve_codex_model,
     resolve_dsh_model,
@@ -61,6 +63,7 @@ class QueuedTurnAdapter(HarnessAdapter):
     default_bin: str = ""
     needs_external_session_id: bool = False
     session_id_keys: Tuple[str, ...] = ()
+    _pin_read_only_cwd_to_ultron: bool = False
 
     def core_cmd(self, core: "UltronCore") -> str:
         return f'python3 "{core.repo_root / "ultron" / "core" / "core.py"}"'
@@ -102,23 +105,63 @@ class QueuedTurnAdapter(HarnessAdapter):
             f'"Doorbell: Posted on Thread <thread_id> (\'Title\')..." --from {ctx["agent_id"]}`'
         )
 
+    def effective_cwd(self, core: "UltronCore", ctx: Mapping[str, Any]) -> str:
+        """Compute shell cwd for this role, pinning sandboxed read-only roles to ULTRON HQ when auditing an external repo."""
+        repo_abs = ctx["target_repo_abs"]
+        ultron_root = str(core.repo_root)
+        if self._pin_read_only_cwd_to_ultron and ctx["read_only"] and repo_abs and repo_abs != ultron_root:
+            return ultron_root
+        return repo_abs or ultron_root
+
+    def _resolve_cwd_and_add_dirs(
+        self, core: "UltronCore", ctx: Mapping[str, Any]
+    ) -> Tuple[str, List[str]]:
+        """Resolve effective cwd and writable --add-dir paths for sandboxed CLI adapters."""
+        repo_abs = ctx["target_repo_abs"]
+        ultron_root = str(core.repo_root)
+        effective_cwd = self.effective_cwd(core, ctx)
+        if ctx["read_only"] and repo_abs and repo_abs != ultron_root:
+            return effective_cwd, []
+        add_dirs = [ultron_root] if (repo_abs and repo_abs != ultron_root) else []
+        wt_repo = ctx.get("worktree_repo")
+        wt_gcd = ctx.get("worktree_git_common_dir")
+        if (
+            wt_repo
+            and wt_gcd
+            and str(Path(wt_repo).resolve()) != str(core.repo_root.resolve())
+            and wt_gcd not in add_dirs
+        ):
+            add_dirs.append(str(wt_gcd))
+        return effective_cwd, add_dirs
+
     def role_paths(self, core: "UltronCore", ctx: Mapping[str, Any]) -> Tuple[str, str, str]:
-        role_dir = str(ctx["role_dir"].resolve())
-        workspace = ctx["target_repo_abs"] or str(core.repo_root)
-        return role_dir, workspace, workspace
+        role_dir = ctx["role_dir"].resolve()
+        return str(role_dir), str(role_dir / "workspace"), self.effective_cwd(core, ctx)
 
     def target_repo_summary(self, core: "UltronCore", ctx: Mapping[str, Any]) -> str:
-        if ctx["target_repo_abs"]:
+        repo, repo_abs = ctx["target_repo"], ctx["target_repo_abs"]
+        if not repo_abs:
+            return f"Local ULTRON Repository (`{core.repo_root}` — product code and board share the same repository)."
+        _, guidelines_note = detect_target_repo_guidelines(repo_abs)
+        eff_cwd = self.effective_cwd(core, ctx)
+        display_label = f"`{repo_abs}` (configured as `{repo}`)" if repo else f"`{repo_abs}`"
+        if ctx["read_only"] and eff_cwd != repo_abs:
             return (
-                f"- **Target Repository (Product Codebase):** `{ctx['target_repo_abs']}` — "
-                f"your working directory (`cwd`) for code edits, builds, and tests. "
-                f"ULTRON HQ (`{core.repo_root}`) holds the Hive registry and message board; "
-                f"always invoke `{self.core_cmd(core)}` for board operations."
+                f"{display_label}\n"
+                f"  - **Dual-Directory Read-Only Rule:** Your shell starts in ULTRON HQ (`{core.repo_root}`) "
+                f"so `{self.core_cmd(core)}` board writes stay writable while OS-level sandboxing keeps "
+                f"`{repo_abs}` read-only.\n"
+                f"  - Inspect files or run non-mutating checks against `{repo_abs}` using paths under "
+                f'`{repo_abs}` or `cd "{repo_abs}" && <read-only check>`; never modify repository files.'
+                f"{guidelines_note}"
                 f"{self.worktree_notice(ctx)}"
             )
         return (
-            f"- **Target Repository:** `{core.repo_root}` (ULTRON HQ itself — "
-            f"product code and board share the same repository)."
+            f"{display_label} — your working directory (`cwd`) for code edits, builds, and tests. "
+            f"ULTRON HQ (`{core.repo_root}`) holds the Hive registry and message board; "
+            f"always invoke `{self.core_cmd(core)}` for board operations."
+            f"{guidelines_note}"
+            f"{self.worktree_notice(ctx)}"
         )
 
     def charters_block(self, ctx: Mapping[str, Any]) -> str:
@@ -286,9 +329,10 @@ class QueuedTurnAdapter(HarnessAdapter):
         meta_path = worker_dir / "meta.json"
         queue_dir = worker_dir / "queue"
         try:
-            queue_depth = sum(1 for p in queue_dir.glob("*.json") if p.is_file()) if queue_dir.is_dir() else 0
+            queue_items = [p.name for p in queue_dir.glob("*.json") if p.is_file()] if queue_dir.is_dir() else []
         except OSError:
-            queue_depth = 0
+            queue_items = []
+        queue_depth = len(queue_items)
         pid_path = worker_dir / "worker.pid"
         working = False
         if pid_path.is_file():
@@ -307,6 +351,7 @@ class QueuedTurnAdapter(HarnessAdapter):
                 "active_turn_item": None,
                 "last_completed_item": None,
                 "queue_depth": queue_depth,
+                "pending_depth": queue_depth,
                 "working": working,
             }
         try:
@@ -323,17 +368,25 @@ class QueuedTurnAdapter(HarnessAdapter):
                 "active_turn_item": None,
                 "last_completed_item": None,
                 "queue_depth": queue_depth,
+                "pending_depth": queue_depth,
                 "working": working,
             }
+        active_item = meta.get("active_turn_item")
+        pending_depth = (
+            queue_depth - 1
+            if (working and isinstance(active_item, str) and active_item and active_item in queue_items)
+            else queue_depth
+        )
         return {
             "worker_dir": worker_dir,
             "meta_missing": False,
             "meta_error": None,
             "last_exit_code": meta.get("last_exit_code"),
             "last_finished_at": meta.get("last_finished_at"),
-            "active_turn_item": meta.get("active_turn_item"),
+            "active_turn_item": active_item,
             "last_completed_item": meta.get("last_completed_item"),
             "queue_depth": queue_depth,
+            "pending_depth": pending_depth,
             "working": working,
         }
 
@@ -353,10 +406,11 @@ class QueuedTurnAdapter(HarnessAdapter):
                 continue
             working = info["working"]
             queue_depth = info["queue_depth"]
+            pending_depth = info["pending_depth"]
             last_exit_code = info["last_exit_code"]
             last_finished_at = info["last_finished_at"]
             if working:
-                detail = f"working (queued={queue_depth})" if queue_depth > 0 else "working"
+                detail = f"working (queued={pending_depth})" if pending_depth > 0 else "working"
                 results[aid] = {"state": "alive", "detail": detail}
             elif last_exit_code is not None and last_exit_code != 0:
                 parts = [f"last_exit_code={last_exit_code}", f"queued={queue_depth}"]
@@ -546,6 +600,7 @@ class DshAdapter(QueuedTurnAdapter):
     default_bin = "dsh"
     needs_external_session_id = True
     session_id_keys = ("sessionId", "session_id")
+    _pin_read_only_cwd_to_ultron = True
 
     def _validate_spec_model(self, sp: Mapping[str, Any]) -> None:
         resolve_dsh_model(sp["model"])
@@ -574,22 +629,7 @@ class DshAdapter(QueuedTurnAdapter):
         except ValueError:
             pass
         repo_abs = ctx["target_repo_abs"]
-        ultron_root = str(core.repo_root)
-        if ctx["read_only"] and repo_abs and repo_abs != ultron_root:
-            effective_cwd = ultron_root
-            add_dirs: List[str] = []
-        else:
-            effective_cwd = repo_abs or ultron_root
-            add_dirs = [ultron_root] if (repo_abs and repo_abs != ultron_root) else []
-            wt_repo = ctx.get("worktree_repo")
-            wt_gcd = ctx.get("worktree_git_common_dir")
-            if (
-                wt_repo
-                and wt_gcd
-                and str(Path(wt_repo).resolve()) != str(core.repo_root.resolve())
-                and wt_gcd not in add_dirs
-            ):
-                add_dirs.append(str(wt_gcd))
+        effective_cwd, add_dirs = self._resolve_cwd_and_add_dirs(core, ctx)
 
         boot_prompt = (
             f"You are online as `{ctx['agent_id']}` ({r['title']}) on team `{ctx['team_slug']}`.\n"
@@ -678,6 +718,13 @@ class CodexAdapter(QueuedTurnAdapter):
     default_bin = "codex"
     needs_external_session_id = True
     session_id_keys = ("thread_id", "session_id")
+    _pin_read_only_cwd_to_ultron = True
+
+    @staticmethod
+    def _network_access_enabled() -> bool:
+        """Return whether Codex workspace-write network access is enabled (default True)."""
+        raw = os.environ.get(CODEX_NETWORK_ACCESS_ENV, "1").strip().lower()
+        return raw not in ("0", "false", "no", "off")
 
     def _validate_spec_model(self, sp: Mapping[str, Any]) -> None:
         resolve_codex_model(sp["model"])
@@ -698,22 +745,8 @@ class CodexAdapter(QueuedTurnAdapter):
         except ValueError:
             pass
         repo_abs = ctx["target_repo_abs"]
-        ultron_root = str(core.repo_root)
-        if ctx["read_only"] and repo_abs and repo_abs != ultron_root:
-            effective_cwd = ultron_root
-            add_dirs: List[str] = []
-        else:
-            effective_cwd = repo_abs or ultron_root
-            add_dirs = [ultron_root] if (repo_abs and repo_abs != ultron_root) else []
-            wt_repo = ctx.get("worktree_repo")
-            wt_gcd = ctx.get("worktree_git_common_dir")
-            if (
-                wt_repo
-                and wt_gcd
-                and str(Path(wt_repo).resolve()) != str(core.repo_root.resolve())
-                and wt_gcd not in add_dirs
-            ):
-                add_dirs.append(str(wt_gcd))
+        effective_cwd, add_dirs = self._resolve_cwd_and_add_dirs(core, ctx)
+        net_enabled = self._network_access_enabled()
 
         boot_prompt = (
             f"You are online as `{ctx['agent_id']}` ({r['title']}) on team `{ctx['team_slug']}`.\n"
@@ -736,6 +769,7 @@ class CodexAdapter(QueuedTurnAdapter):
             "cwd": effective_cwd,
             "add_dirs": add_dirs,
             "sandbox_mode": "workspace-write",
+            "network_access": net_enabled,
             "role_context": role_context,
             "initial_prompt": boot_prompt,
         }
@@ -756,25 +790,21 @@ class CodexAdapter(QueuedTurnAdapter):
         for d in sp.get("add_dirs") or []:
             add_dir_args += ["--add-dir", str(d)]
 
-        boot_cmd = [
+        net_enabled = bool(sp.get("network_access", self._network_access_enabled()))
+        sandbox_args: List[str] = ["-c", "sandbox_workspace_write.network_access=true"] if net_enabled else []
+
+        common_flags = [
             codex_bin, "exec", "--json",
             "-C", sp["cwd"],
             "-s", sp.get("sandbox_mode", "workspace-write"),
             *add_dir_args,
             *model_args,
+            *sandbox_args,
             "-c", 'approval_policy="never"',
             "--skip-git-repo-check",
         ]
-        resume_cmd = [
-            codex_bin, "exec", "--json",
-            "-C", sp["cwd"],
-            "-s", sp.get("sandbox_mode", "workspace-write"),
-            *add_dir_args,
-            *model_args,
-            "-c", 'approval_policy="never"',
-            "--skip-git-repo-check",
-            "resume", "{{SESSION_ID}}",
-        ]
+        boot_cmd = list(common_flags)
+        resume_cmd = [*common_flags, "resume", "{{SESSION_ID}}"]
         return {
             "harness": self.name,
             "agent_id": sp["agent_id"],
@@ -782,6 +812,7 @@ class CodexAdapter(QueuedTurnAdapter):
             "cwd": sp["cwd"],
             "boot_cmd": boot_cmd,
             "resume_cmd": resume_cmd,
+            "network_access": net_enabled,
             "needs_external_session_id": True,
             "external_session_id": "",
             "session_id_keys": list(self.session_id_keys),
