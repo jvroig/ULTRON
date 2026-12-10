@@ -311,16 +311,17 @@ def main(argv: Optional[List[str]] = None) -> int:
                 verify=args.verify,
                 verify_timeout=args.verify_timeout,
             )
+            relay_note = " (relayed via host outbox)" if res.get("relayed") else ""
             if args.json:
                 print(json.dumps(res, indent=2, sort_keys=True))
             elif args.verify:
                 ver = res.get("verification", {})
                 print(
-                    f"[ULTRON] Doorbell delivered to {res['agent_id']} on {res['harness']} "
+                    f"[ULTRON] Doorbell delivered to {res['agent_id']} on {res['harness']}{relay_note} "
                     f"[verify={ver.get('status', 'unknown')}: {ver.get('detail', '')}]."
                 )
             else:
-                print(f"[ULTRON] Doorbell delivered to {res['agent_id']} on {res['harness']}.")
+                print(f"[ULTRON] Doorbell delivered to {res['agent_id']} on {res['harness']}{relay_note}.")
             if args.verify and res.get("verification", {}).get("status") in DOORBELL_VERIFY_FAIL_STATES:
                 return 1
 

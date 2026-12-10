@@ -143,6 +143,7 @@ Sessions are named `ultron--<team>--<role>`; that name is the role's doorbell ad
 - **External repos & OS sandbox read-only:** Read-write roles run with `-C <target_repo> -s workspace-write --add-dir <ultron_root>`.
   Read-only roles run with `-C <ultron_root> -s workspace-write` (omitting `<target_repo>` from writable dirs)
   so OS-level Landlock/Seatbelt blocks edits to `<target_repo>` while permitting `core.py` board writes.
+- **Cross-harness doorbell outbox:** When a role inside `$CODEX_SANDBOX` runs `core.py doorbell` targeting a non-`QueuedTurn` harness (Antigravity, Claude Code, OpenCode), ULTRON queues a JSON relay item under `.runtime/turn_workers/_doorbell_outbox/` and delivers it from the unsandboxed host-side `_watch-queues` dispatcher.
 
 ## Mixed hives (per-team & per-role harnesses)
 

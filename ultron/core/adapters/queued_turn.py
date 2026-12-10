@@ -480,8 +480,7 @@ class PiAdapter(QueuedTurnAdapter):
             f"You are online as `{ctx['agent_id']}` ({r['title']}) on team `{ctx['team_slug']}`.\n"
             f"Your full role charter and ULTRON operating rules are appended to your system prompt "
             f"(and saved at `{role_context_path}`).\n"
-            f"Run your Wakeup Check (`{self.core_cmd(core)} directory {ctx['agent_id']}`), report readiness to `{PRIME_ID}` via "
-            f"`{self.core_cmd(core)} doorbell {PRIME_ID} \"...\" --from {ctx['agent_id']}`, then finish your turn."
+            f"Run your Wakeup Check (`{self.core_cmd(core)} directory {ctx['agent_id']}`), then end your turn without polling and await doorbelled tasks on the board."
             + (f"\n\nMISSION BRIEF:\n{ctx.get('mission_brief')}" if ctx.get("mission_brief") else "")
         )
         return {
@@ -595,8 +594,7 @@ class DshAdapter(QueuedTurnAdapter):
         boot_prompt = (
             f"You are online as `{ctx['agent_id']}` ({r['title']}) on team `{ctx['team_slug']}`.\n"
             f"FIRST ACTION: Read `{role_context_path}` completely to load your charter, routing rules, and governance.\n"
-            f"Then run your Wakeup Check (`{self.core_cmd(core)} directory {ctx['agent_id']}`), report readiness to `{PRIME_ID}` via "
-            f"`{self.core_cmd(core)} doorbell {PRIME_ID} \"...\" --from {ctx['agent_id']}`, then finish your turn."
+            f"Then run your Wakeup Check (`{self.core_cmd(core)} directory {ctx['agent_id']}`), then end your turn without polling and await doorbelled tasks on the board."
             + (f"\n\nMISSION BRIEF:\n{ctx.get('mission_brief')}" if ctx.get("mission_brief") else "")
         )
         return {
@@ -720,8 +718,7 @@ class CodexAdapter(QueuedTurnAdapter):
         boot_prompt = (
             f"You are online as `{ctx['agent_id']}` ({r['title']}) on team `{ctx['team_slug']}`.\n"
             f"FIRST ACTION: Read `{role_context_path}` completely to load your charter, routing rules, and governance.\n"
-            f"Then run your Wakeup Check (`{self.core_cmd(core)} directory {ctx['agent_id']}`), report readiness to `{PRIME_ID}` via "
-            f"`{self.core_cmd(core)} doorbell {PRIME_ID} \"...\" --from {ctx['agent_id']}`, then finish your turn."
+            f"Then run your Wakeup Check (`{self.core_cmd(core)} directory {ctx['agent_id']}`), then end your turn without polling and await doorbelled tasks on the board."
             + (f"\n\nMISSION BRIEF:\n{ctx.get('mission_brief')}" if ctx.get("mission_brief") else "")
         )
         return {

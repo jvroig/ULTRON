@@ -2700,6 +2700,7 @@ class DirectoryAndBoardUseTestCase(unittest.TestCase):
                     self.assertNotIn(f"list --as sample/{r_slug} --visibility global\n", prompt_to_check)
                     self.assertNotIn("Mandatory Startup Hydration", boot_prompt)
                     self.assertNotIn("--visibility personal|team|global", boot_prompt)
+                    self.assertNotIn("doorbell ultron-prime", boot_prompt)
                 lead_ctx = by_role["lead"]["role_context"]
                 dev_ctx = by_role["dev"]["role_context"]
                 self.assertIn("Context Curation", lead_ctx)
@@ -5389,6 +5390,98 @@ class DoorbellVerificationTestCase(unittest.TestCase):
         ):
             res = self.core.doorbell(aid, "Stall CC", verify=True, verify_timeout=0.15, poll_interval=0.04)
         self.assertEqual(res["verification"]["status"], "stalled")
+
+    def test_contending_turn_worker_and_watcher_preserve_live_pid(self) -> None:
+        import fcntl
+        from ultron.core.core import drain_turn_worker, watch_turn_queues
+
+        worker_dir = self.root / "ultron" / "core" / ".runtime" / "turn_workers" / "codex-lock-test"
+        worker_dir.mkdir(parents=True, exist_ok=True)
+        (worker_dir / "meta.json").write_text("{}", encoding="utf-8")
+        (worker_dir / "queue").mkdir(exist_ok=True)
+        pid_file = worker_dir / "worker.pid"
+        pid_file.write_text("999999\n", encoding="utf-8")
+
+        wlock = open(worker_dir / "worker.lock", "a+", encoding="utf-8")
+        try:
+            fcntl.flock(wlock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertEqual(drain_turn_worker(worker_dir), 0)
+            self.assertTrue(pid_file.is_file())
+            self.assertEqual(pid_file.read_text(encoding="utf-8").strip(), "999999")
+        finally:
+            fcntl.flock(wlock.fileno(), fcntl.LOCK_UN)
+            wlock.close()
+
+        rt_dir = self.root / "ultron" / "core" / ".runtime"
+        workers_root = rt_dir / "turn_workers"
+        watcher_pid = workers_root / ".watcher.pid"
+        watcher_pid.write_text("888888\n", encoding="utf-8")
+        rlock = open(workers_root / ".watcher.lock", "a+", encoding="utf-8")
+        try:
+            fcntl.flock(rlock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertEqual(watch_turn_queues(rt_dir), 0)
+            self.assertTrue(watcher_pid.is_file())
+            self.assertEqual(watcher_pid.read_text(encoding="utf-8").strip(), "888888")
+        finally:
+            fcntl.flock(rlock.fileno(), fcntl.LOCK_UN)
+            rlock.close()
+
+    def test_codex_sandbox_cross_harness_doorbell_relays_via_outbox(self) -> None:
+        from ultron.core.core import DOORBELL_OUTBOX_DIRNAME, TURN_WORKERS_DIRNAME, drain_doorbell_outbox
+
+        self.core.create_team(slug="teamcodex", name="Team Codex", mission="Sandbox relay test", harness="codex")
+        self.core.activate_team("teamcodex", {"lead": "codex-sid-1"}, harness="codex")
+
+        # 1. From inside CODEX_SANDBOX, cross-harness doorbell to Antigravity Prime queues to _doorbell_outbox
+        with (
+            mock.patch.dict(os.environ, {"CODEX_SANDBOX": "seatbelt"}),
+            mock.patch.object(AntigravityAdapter, "shell_doorbell", side_effect=AssertionError("must not call daemon inside sandbox")),
+        ):
+            rc, out, err = self._run_main(
+                ["doorbell", PRIME_ID, "Mission complete", "--from", "teamcodex/lead", "--json"],
+                env_extra={"CODEX_SANDBOX": "seatbelt"},
+            )
+            self.assertEqual(rc, 0, err)
+            res = json.loads(out)
+            self.assertTrue(res["relayed"])
+            self.assertEqual(res["agent_id"], PRIME_ID)
+            outbox_dir = self.root / "ultron" / "core" / ".runtime" / TURN_WORKERS_DIRNAME / DOORBELL_OUTBOX_DIRNAME
+            items = list(outbox_dir.glob("*.json"))
+            self.assertEqual(len(items), 1)
+
+            # Without active watcher, --verify reports stalled cleanly (exit 1)
+            rc_st, out_st, err_st = self._run_main(
+                ["doorbell", PRIME_ID, "Mission complete 2", "--from", "teamcodex/lead", "--verify", "--verify-timeout", "0.15"],
+                env_extra={"CODEX_SANDBOX": "seatbelt"},
+            )
+            self.assertEqual(rc_st, 1, err_st)
+            self.assertIn("relayed via host outbox", out_st)
+            self.assertIn("verify=stalled", out_st)
+
+        # 2. Host drain_doorbell_outbox strips CODEX_SANDBOX and runs core.py doorbell
+        seen_calls = []
+
+        def fake_subproc(cmd, **kwargs):
+            seen_calls.append((cmd, kwargs.get("env", {})))
+            cp = mock.Mock()
+            cp.returncode = 0
+            cp.stdout = "[ULTRON] Doorbell delivered"
+            cp.stderr = ""
+            return cp
+
+        with (
+            mock.patch.dict(os.environ, {"CODEX_SANDBOX": "seatbelt"}),
+            mock.patch("ultron.core.turn_worker.subprocess.run", side_effect=fake_subproc),
+        ):
+            drained = drain_doorbell_outbox(self.root / "ultron" / "core" / ".runtime")
+        self.assertEqual(drained, 2)
+        self.assertEqual(len(seen_calls), 2)
+        for cmd, env in seen_calls:
+            self.assertNotIn("CODEX_SANDBOX", env)
+            self.assertIn("doorbell", cmd)
+            self.assertIn(PRIME_ID, cmd)
+            self.assertIn("teamcodex/lead", cmd)
+        self.assertEqual(list(outbox_dir.glob("*.json")), [])
 
 
 if __name__ == "__main__":

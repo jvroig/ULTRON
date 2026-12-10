@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import time
 from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
 
 from .adapters import QueuedTurnAdapter, _role_worktrees_from_specs, harness_adapter, resolve_harness, resolve_harness_or_blank
@@ -17,7 +18,7 @@ from .constants import (
     VALID_WORKSPACES,
 )
 from .fs_io import atomic_write_json, atomic_write_text
-from .turn_worker import _read_turns_log_tail, _with_runtime_dir
+from .turn_worker import _read_turns_log_tail, _with_runtime_dir, enqueue_doorbell_outbox
 from .utils import (
     detect_target_repo_guidelines,
     normalize_agent_id,
@@ -605,6 +606,44 @@ class LifecycleMixin:
         text = f"Doorbell from {normalize_agent_id(sender)}: {message}" if sender else message
         with _with_runtime_dir(self.runtime_dir):
             adapter = harness_adapter(name)
+            if os.environ.get("CODEX_SANDBOX") and not isinstance(adapter, QueuedTurnAdapter):
+                item_path = enqueue_doorbell_outbox(
+                    self.runtime_dir,
+                    target["agent_id"],
+                    message,
+                    sender=sender,
+                    repo_root=self.repo_root,
+                )
+                outbox_res: Dict[str, Any] = {
+                    "agent_id": target["agent_id"],
+                    "harness": name,
+                    "address": target["conversation_id"],
+                    "relayed": True,
+                    "outbox_item": item_path.name,
+                }
+                if verify:
+                    started = time.monotonic()
+                    deadline = started + verify_timeout
+                    while item_path.exists():
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        time.sleep(min(poll_interval, remaining))
+                    if not item_path.exists():
+                        outbox_res["verification"] = adapter._verify_result(
+                            "verified",
+                            f"relayed via host outbox ({item_path.name})",
+                            started,
+                            verify_timeout,
+                        )
+                    else:
+                        outbox_res["verification"] = adapter._verify_result(
+                            "stalled",
+                            f"outbox relay item '{item_path.name}' unclaimed after {verify_timeout:.1f}s (host watcher inactive)",
+                            started,
+                            verify_timeout,
+                        )
+                return outbox_res
             baseline = (
                 adapter.snapshot_doorbell_state(target["conversation_id"], session_id=session_id)
                 if verify

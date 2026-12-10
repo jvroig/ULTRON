@@ -16,7 +16,7 @@ try:
 except ImportError:  # pragma: no cover - non-POSIX fallback
     fcntl = None  # type: ignore[assignment]
 
-from .constants import CORE_DIR, ROLE_ID_ENV, TURN_WORKERS_DIRNAME
+from .constants import CORE_DIR, DOORBELL_OUTBOX_DIRNAME, ROLE_ID_ENV, TURN_WORKERS_DIRNAME
 from .fs_io import atomic_write_json
 from .utils import now_iso
 
@@ -100,12 +100,14 @@ def drain_turn_worker(worker_dir: Path) -> int:
     queue_dir.mkdir(parents=True, exist_ok=True)
 
     lock_fd = open(lock_path, "a+", encoding="utf-8")
+    lock_acquired = False
     try:
         if fcntl is not None:
             try:
                 fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 return 0
+        lock_acquired = True
         pid_path.write_text(f"{os.getpid()}\n", encoding="utf-8")
 
         while True:
@@ -202,12 +204,13 @@ def drain_turn_worker(worker_dir: Path) -> int:
                 _atomic_write_json(meta_path, meta)
             item_path.unlink(missing_ok=True)
     finally:
-        pid_path.unlink(missing_ok=True)
-        if fcntl is not None:
-            try:
-                fcntl.flock(lock_fd.fileno(), fcntl.LOCK_UN)
-            except OSError:
-                pass
+        if lock_acquired:
+            pid_path.unlink(missing_ok=True)
+            if fcntl is not None:
+                try:
+                    fcntl.flock(lock_fd.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
         lock_fd.close()
     return 0
 
@@ -265,6 +268,93 @@ def spawn_turn_worker_process(worker_dir: Path) -> None:
     proc.returncode = 0
 
 
+def enqueue_doorbell_outbox(
+    runtime_dir: Path,
+    target_id: str,
+    message: str,
+    sender: str = "",
+    repo_root: Optional[Path] = None,
+) -> Path:
+    """Queue a cross-harness doorbell for host delivery from sandboxed roles."""
+    outbox_dir = runtime_dir.resolve() / TURN_WORKERS_DIRNAME / DOORBELL_OUTBOX_DIRNAME
+    outbox_dir.mkdir(parents=True, exist_ok=True)
+    item_path = outbox_dir / f"{time.time_ns():020d}-{os.urandom(3).hex()}.json"
+    _atomic_write_json(
+        item_path,
+        {
+            "created_at": now_iso(),
+            "message": message,
+            "repo_root": str(repo_root.resolve()) if repo_root else "",
+            "sender": sender,
+            "target_id": target_id,
+        },
+    )
+    return item_path
+
+
+def drain_doorbell_outbox(runtime_dir: Path) -> int:
+    """Deliver queued cross-harness doorbells from the unsandboxed host watcher."""
+    resolved_rt = runtime_dir.resolve()
+    outbox_dir = resolved_rt / TURN_WORKERS_DIRNAME / DOORBELL_OUTBOX_DIRNAME
+    if not outbox_dir.is_dir():
+        return 0
+    items = sorted(p for p in outbox_dir.glob("*.json") if p.is_file())
+    if not items:
+        return 0
+    default_root = resolved_rt.parents[2] if len(resolved_rt.parents) >= 3 else CORE_DIR.parents[1]
+    log_path = outbox_dir / "outbox.log"
+    processed = 0
+    for item_path in items:
+        try:
+            payload = json.loads(item_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            item_path.unlink(missing_ok=True)
+            continue
+        item_path.unlink(missing_ok=True)
+        if not isinstance(payload, dict):
+            continue
+        target_id = str(payload.get("target_id") or "").strip()
+        message = str(payload.get("message") or "")
+        sender = str(payload.get("sender") or "").strip()
+        repo_root_str = str(payload.get("repo_root") or "").strip()
+        if not target_id or not message.strip():
+            continue
+        repo_root = Path(repo_root_str) if repo_root_str else default_root
+        cmd = [
+            sys.executable,
+            str(CORE_DIR / "core.py"),
+            "--root",
+            str(repo_root),
+            "doorbell",
+            target_id,
+            message,
+        ]
+        if sender:
+            cmd.extend(["--from", sender])
+        env = {k: v for k, v in os.environ.items() if k != "CODEX_SANDBOX"}
+        try:
+            res = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                stdin=subprocess.DEVNULL,
+                timeout=60,
+                env=env,
+            )
+            err_detail = (res.stderr or res.stdout or "").strip().splitlines()
+            summary = err_detail[-1] if err_detail else ""
+            status_line = f"[{now_iso()}] OUTBOX {item_path.name} -> {target_id} rc={res.returncode} {summary}\n"
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            status_line = f"[{now_iso()}] OUTBOX {item_path.name} -> {target_id} error={exc}\n"
+        try:
+            with open(log_path, "a", encoding="utf-8") as logf:
+                logf.write(status_line)
+        except OSError:
+            pass
+        processed += 1
+    return processed
+
+
 def watch_turn_queues(runtime_dir: Path, poll_interval: float = 0.5) -> int:
     """Unsandboxed host-side dispatcher for turn_workers/*/queue/*.json.
 
@@ -282,15 +372,18 @@ def watch_turn_queues(runtime_dir: Path, poll_interval: float = 0.5) -> int:
     pid_path = workers_root / ".watcher.pid"
 
     lock_fd = open(lock_path, "a+", encoding="utf-8")
+    lock_acquired = False
     try:
         if fcntl is not None:
             try:
                 fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 return 0
+        lock_acquired = True
         pid_path.write_text(f"{os.getpid()}\n", encoding="utf-8")
         empty_ticks = 0
         while True:
+            drain_doorbell_outbox(runtime_dir)
             if not workers_root.is_dir():
                 break
             worker_dirs = [p for p in workers_root.iterdir() if p.is_dir() and (p / "meta.json").is_file()]
@@ -315,11 +408,12 @@ def watch_turn_queues(runtime_dir: Path, poll_interval: float = 0.5) -> int:
                         spawn_turn_worker_process(wdir)
             time.sleep(poll_interval)
     finally:
-        pid_path.unlink(missing_ok=True)
-        if fcntl is not None:
-            try:
-                fcntl.flock(lock_fd.fileno(), fcntl.LOCK_UN)
-            except OSError:
-                pass
+        if lock_acquired:
+            pid_path.unlink(missing_ok=True)
+            if fcntl is not None:
+                try:
+                    fcntl.flock(lock_fd.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
         lock_fd.close()
     return 0
