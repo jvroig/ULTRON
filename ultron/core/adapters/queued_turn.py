@@ -143,6 +143,7 @@ class QueuedTurnAdapter(HarnessAdapter):
         if not repo_abs:
             return f"Local ULTRON Repository (`{core.repo_root}` — product code and board share the same repository)."
         _, guidelines_note = detect_target_repo_guidelines(repo_abs)
+        guidelines_block = f"\n{guidelines_note}" if guidelines_note else ""
         eff_cwd = self.effective_cwd(core, ctx)
         display_label = f"`{repo_abs}` (configured as `{repo}`)" if repo else f"`{repo_abs}`"
         if ctx["read_only"] and eff_cwd != repo_abs:
@@ -153,14 +154,14 @@ class QueuedTurnAdapter(HarnessAdapter):
                 f"`{repo_abs}` read-only.\n"
                 f"  - Inspect files or run non-mutating checks against `{repo_abs}` using paths under "
                 f'`{repo_abs}` or `cd "{repo_abs}" && <read-only check>`; never modify repository files.'
-                f"{guidelines_note}"
+                f"{guidelines_block}"
                 f"{self.worktree_notice(ctx)}"
             )
         return (
             f"{display_label} — your working directory (`cwd`) for code edits, builds, and tests. "
             f"ULTRON HQ (`{core.repo_root}`) holds the Hive registry and message board; "
             f"always invoke `{self.core_cmd(core)}` for board operations."
-            f"{guidelines_note}"
+            f"{guidelines_block}"
             f"{self.worktree_notice(ctx)}"
         )
 

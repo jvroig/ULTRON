@@ -3741,6 +3741,7 @@ class QueuedTurnHarnessesTestCase(unittest.TestCase):
                 self.assertIn("- **Target Project Repository:** `", rc_text)
                 role_ws = str((Path(sp["role_dir"]) / "workspace").resolve())
                 self.assertIn(f"- **Private Scratch Workspace:** `{role_ws}`", rc_text)
+                self.assertIn("\n  - **Project Guidelines Detected:**", rc_text)
                 self.assertIn("AGENTS.md", rc_text)
 
             # Read-only Codex & DSH report ultron_root as Shell Commands Start In + Dual-Directory Read-Only Rule
