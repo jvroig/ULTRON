@@ -695,10 +695,10 @@ class UltronCoreTestCase(unittest.TestCase):
         tl_info = self.core.get_blueprint("thought-leadership")
         self.assertEqual(
             tl_info["role_names"],
-            ["lead", "drafter", "voice-style-qa", "anti-slop-qa"],
+            ["lead", "drafter", "fact-checker", "voice-style-qa", "anti-slop-qa"],
         )
 
-        # Instantiate a thought-leadership team and verify both QA gates are read-only
+        # Instantiate a thought-leadership team and verify all three QA gates are read-only
         tl_team = self.core.create_team(
             slug="editorial-pod",
             blueprint="thought-leadership",
@@ -706,8 +706,18 @@ class UltronCoreTestCase(unittest.TestCase):
         )
         self.assertEqual(tl_team["blueprint"], "thought-leadership")
         tl_specs = {s["role"]: s for s in self.core.render_spawn("editorial-pod")}
+        self.assertTrue(tl_specs["fact-checker"]["read_only_mode"])
         self.assertTrue(tl_specs["voice-style-qa"]["read_only_mode"])
         self.assertTrue(tl_specs["anti-slop-qa"]["read_only_mode"])
+        for qa_role in ("fact-checker", "voice-style-qa", "anti-slop-qa"):
+            self.assertIn("[READ-ONLY ROLE MODE]", tl_specs[qa_role]["role_context"])
+        self.assertIn("FACTS & PROVENANCE CERTIFIED", tl_specs["fact-checker"]["role_context"])
+        self.assertIn("git log --all -S", tl_specs["fact-checker"]["role_context"])
+        self.assertIn("<!-- SOURCE:", tl_specs["fact-checker"]["role_context"])
+        self.assertIn("<!-- SOURCE:", tl_specs["drafter"]["role_context"])
+        self.assertIn("STYLE_GUIDE.md", tl_specs["drafter"]["role_context"])
+        self.assertIn("STYLE_GUIDE.md", tl_specs["voice-style-qa"]["role_context"])
+        self.assertIn("Triple Read-Only QA", tl_specs["lead"]["role_context"])
         self.assertIn(
             "Mandatory Anti-Slop Inspection Categories",
             tl_specs["anti-slop-qa"]["role_context"],

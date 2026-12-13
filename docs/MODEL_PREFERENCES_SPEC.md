@@ -121,6 +121,7 @@ Migrate all 6 built-in `ultron/core/blueprints/*/blueprint.json` files from `"de
 | `tech-docs` | `auditor` | `large` | Accuracy & consistency audit |
 | `thought-leadership` | `lead` | `medium` | Editorial direction |
 | `thought-leadership` | `drafter` | `medium` | Long-form drafting |
+| `thought-leadership` | `fact-checker` | `medium` | Technical & forensic accuracy audit |
 | `thought-leadership` | `voice-style-qa` | `medium` | Tone & voice alignment |
 | `thought-leadership` | `anti-slop-qa` | `large` | Rigorous quality & originality gate |
 | `ui-studio` | `lead` | `medium` | Design/build coordination |
