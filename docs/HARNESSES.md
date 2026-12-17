@@ -48,6 +48,18 @@ Sessions are named `ultron--<team>--<role>`; that name is the role's doorbell ad
 - **Explicit models & `inherit`:** Pass `"inherit"` (omits `--model`) or any explicit
   Antigravity model ID (e.g. `gemini-4-hydrogen-medium`, `gemini-4-argon-high`, `gemini-4-neon-xhigh`)
   via `--model`, `core.py set-model`, or per-harness defaults in `ultron/core/model_preferences.json` (`set-model-pref`).
+- **Unattended permissions (`Turbo` / Project Allow rules):** `agentapi new-conversation` accepts
+  only `--model`, `--title`, and `--profile` (there is no `--turbo` CLI flag). Setting **Turbo**
+  from the Antigravity chat message-box picker only overrides *that single conversation*
+  ("This Conversation"); every role spawned via `agentapi new-conversation` inherits the **Project
+  or Global default** permission preset instead. If the Project/Global default is `Request Review`,
+  spawned roles will stall waiting for approval on external `--target-repo` reads/writes or
+  commands even while Prime runs in Turbo. Configure permissions once in the Antigravity UI:
+  - **Option A (Full autonomy for the ULTRON project):** `Settings → Projects → <ultron-project> → Permission Preset = Turbo`
+    (or globally via `Settings → General → Global Permissions → Permission Preset = Turbo`).
+  - **Option B (Scoped allow rules under `Request Review` / `Auto`):** Add `read_file(<repos-root>)`
+    and `write_file(<repos-root>)` (e.g. `/home/<user>/Dev`) to Allow rules under
+    `Settings → Projects → <ultron-project>`.
 - **Git worktree isolation (`workspace_mode: branch`):** Supported. Every role's
   `role_context.generated.md` and boot prompt point to the team's isolated worktree under
   `ultron/core/.runtime/worktrees/<team>/` (inside the active ULTRON workspace).
