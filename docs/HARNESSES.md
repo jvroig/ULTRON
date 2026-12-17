@@ -19,7 +19,10 @@ delivery, mixed hives, shell doorbell) is in [ARCHITECTURE.md §7.2 and §8](ARC
 
 ## Claude Code requirements
 
-- **The ULTRON folder is trusted** in Claude Code. Role folders inherit that trust.
+- **The ULTRON folder AND any external `--target-repo` are trusted** in Claude Code. Role folders
+  inherit trust from the ULTRON folder, **but external `--target-repo` paths passed via `--add-dir`
+  do not** — on a fresh machine, Claude Code blocks/pauses until you run `claude` interactively once
+  inside `<target-repo>` (or a shared parent folder like `~/Dev`) and accept the trust prompt.
 - **No `CLAUDE.md` or `CLAUDE.local.md`** in any role folder or above it. Either one makes Claude
   Code ignore every `AGENTS.md`. `spawn-team` refuses to launch if one exists.
 - **Prime runs with permissions bypassed**, like the roles. Messages between sessions in different
@@ -79,6 +82,9 @@ Sessions are named `ultron--<team>--<role>`; that name is the role's doorbell ad
     --entrypoint sh ghcr.io/anomalyco/opencode:latest \
     -c "apk add --no-cache python3 git >/dev/null && exec opencode serve --hostname 127.0.0.1 --port 4096"
   ```
+  *Linux Docker UID note:* The stock container runs as `root` (`uid=0`), so files created by OpenCode
+  roles inside bind-mounted host repos may be owned by `root:root` (requiring `sudo` to clean up).
+  Prefer native `opencode serve` on Linux when possible.
 - **Optional Basic Auth:** If the server sets `OPENCODE_SERVER_PASSWORD`, export the same
   `OPENCODE_SERVER_PASSWORD` (and optional `OPENCODE_SERVER_USERNAME`, default `opencode`) in ULTRON's
   environment.
@@ -133,8 +139,10 @@ Sessions are named `ultron--<team>--<role>`; that name is the role's doorbell ad
   Non-`inherit` models generate a Cordis `model.patch.yml` targeting
   `agent-default-model` with an explicit `provider` (defaulting to `ULTRON_DSH_PROVIDER` / `deepseek-official`)
   passed via `--patch`. For local OpenAI-compatible servers (e.g. `llama-server`, Ollama, vLLM), configure
-  a custom provider under `llm-pi-ai` (`api: openai-completions`) in `$DSH_HOME/profiles/headless/cordis.patch.yml`
-  and pass `--model <provider>/<model>` (note: `deepseek-official` uses DeepSeek's Messages wire format for tool calls).
+  a custom provider under `- id: llm-pi-ai` (not `name:`) with `api: openai-completions`, exact
+  camelCase `baseURL:` (not `baseUrl`), and `apiKeyEnv: USER` (any defined env var for keyless local
+  endpoints) in `$DSH_HOME/profiles/headless/cordis.patch.yml`, then pass `--model <provider>/<model>`
+  (note: `deepseek-official` uses DeepSeek's Messages wire format for tool calls).
 - **External repos & read-only roles:** Read-write roles run in `<target_repo>` with `--add-dir <ultron_root>`;
   read-only roles run in `<ultron_root>` without adding `<target_repo>` as writable.
 
@@ -174,6 +182,12 @@ any-Role matrix:
   harnesses cleanly.
 - Before spawning Claude Code roles from an Antigravity shell, check `ps eww` for a `claude daemon`:
   one started from that shell passes its `ANTIGRAVITY_*` variables to every role.
+- **Local LLM per-slot context alignment (`opencode` / `pi` / `dsh`):** Match `limit.context`
+  (`opencode.json`) and `contextWindow` (`~/.pi/agent/models.json`,
+  `$DSH_HOME/profiles/headless/cordis.patch.yml`) to your local server's **per-slot** context
+  (`-c / -np`, e.g. `65536` for `llama-server -c 131072 -np 2`). Setting it higher than the slot size
+  causes `400` context-exceeded errors; setting it too low triggers premature compaction while
+  leaving VRAM idle.
 
 ## Git worktree isolation (`workspace_mode: branch`)
 
