@@ -104,6 +104,37 @@ Sessions are named `ultron--<team>--<role>`; that name is the role's doorbell ad
   host cron/timer calling `core.py doorbell ultron-prime "Safety Cron tick..."` for periodic wakeups.
 - **Git worktree isolation (`workspace_mode: branch`):** Supported. Every role's session is
   created with `POST /session?directory=<worktree_path>` rooted directly in the team's isolated worktree.
+- **Cloud OpenAI-compatible providers (e.g. Alibaba Cloud Model Studio / DashScope):** Add a
+  custom `@ai-sdk/openai-compatible` provider block in `opencode.json` referencing an env var
+  (never hardcode API keys in config or Git; store the raw key in a `chmod 600` file outside your
+  repo and export `ALIBABA_MODEL_STUDIO_API_KEY`, passing `-e ALIBABA_MODEL_STUDIO_API_KEY` to
+  `docker run` if containerized):
+  ```json
+  {
+    "$schema": "https://opencode.ai/config.json",
+    "permission": { "external_directory": "allow" },
+    "provider": {
+      "alibaba-model-studio": {
+        "npm": "@ai-sdk/openai-compatible",
+        "name": "Alibaba Cloud Model Studio (Intl)",
+        "options": {
+          "baseURL": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+          "apiKey": "{env:ALIBABA_MODEL_STUDIO_API_KEY}"
+        },
+        "models": {
+          "qwen4-35b-a3b": { "name": "Qwen4 35B-A3B", "limit": { "context": 131072, "output": 8192 } },
+          "glm-5.4": { "name": "GLM-5.4", "limit": { "context": 131072, "output": 8192 } }
+        }
+      }
+    }
+  }
+  ```
+  *Endpoint note:* Standard Model Studio Intl API keys (free quota / pay-as-you-go) use
+  `https://dashscope-intl.aliyuncs.com/compatible-mode/v1`, whereas Alibaba Token Plan keys use
+  `https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1` (mismatched keys return
+  HTTP `401 invalid_api_key`). Target them in ULTRON via
+  `--harness opencode --model alibaba-model-studio/<model-id>` or persist defaults with
+  `core.py set-model-pref opencode --small alibaba-model-studio/qwen4-35b-a3b --medium alibaba-model-studio/glm-5.4`.
 
 ## Pi requirements (`pi`)
 
