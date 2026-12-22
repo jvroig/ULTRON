@@ -15,7 +15,7 @@ delivery, mixed hives, shell doorbell) is in [ARCHITECTURE.md §7.2 and §8](ARC
 | Check roles are running | `liveness [team]` checks `claude agents --json`; exits 1 if a role is gone | `liveness [team]` checks `agentapi get-conversation-metadata <uuid>`; exits 1 if a role is gone | `liveness [team]` checks `GET /experimental/session` + `/session/status`; exits 1 if a role is gone |
 | Post-doorbell verify | `--verify` polls `claude agents --json` for `working`/state change or exit | `--verify` polls `agentapi` metadata + local `transcript.jsonl` growth | `--verify` polls `/session/status`, updated timestamp, or message count |
 | Safety heartbeat | `CronCreate` | `schedule` | host-side cron/timer calling `core.py doorbell ultron-prime "..."` (roles monitored by Prime's Safety Cron) |
-| Runtime models | `"inherit"` or explicit Claude model ID (`haiku`, `sonnet`, `opus`, or full ID) via `--model`, `set-model`, or `model_preferences.json` | `"inherit"` (omits `--model`) or explicit Antigravity model ID (e.g. `gemini-4-hydrogen-medium`, `gemini-4-argon-medium`) via `--model`, `set-model`, or `model_preferences.json` | `"inherit"` (`opencode.json` default) or explicit `provider/model` (e.g. `ollama/qwen3-coder:32b`) via `--model`, `--provider`, `set-model`, or `model_preferences.json` |
+| Runtime models | `"inherit"`, `"inherit:<effort>"`, or explicit Claude model ID (`haiku`, `sonnet`, `opus`, or full ID) with optional `:<effort>` (`low`, `medium`, `high`, `xhigh`, `max`, e.g. `claude-opus-5-5:medium` → `--model claude-opus-5-5 --effort medium`) via `--model`, `set-model`, or `model_preferences.json` | `"inherit"` (omits `--model`) or explicit Antigravity model ID (e.g. `gemini-4-hydrogen-medium`, `gemini-4-argon-medium`) via `--model`, `set-model`, or `model_preferences.json` | `"inherit"` (`opencode.json` default) or explicit `provider/model` (e.g. `ollama/qwen3-coder:32b`) via `--model`, `--provider`, `set-model`, or `model_preferences.json` |
 
 ## Claude Code requirements
 
@@ -30,6 +30,7 @@ delivery, mixed hives, shell doorbell) is in [ARCHITECTURE.md §7.2 and §8](ARC
 - **Signed in:** every role and every Claude Code shell doorbell is a Claude call. `spawn-team`
   validates login status via `claude auth status` and warns if login expiry is within 48 hours.
   Renew with `claude auth login`, or use `claude setup-token` for unattended hives.
+- **Models & effort levels:** Pass `"inherit"`, `"inherit:<effort>"`, or an explicit Claude model ID (`haiku`, `sonnet`, `opus`, or full ID like `claude-opus-5-5`) with an optional `:<effort>` suffix (`low`, `medium`, `high`, `xhigh`, `max`, e.g. `claude-opus-5-5:medium` → `--model claude-opus-5-5 --effort medium`) via `--model`, `set-model`, or `set-model-pref claude-code`.
 - **Git worktree isolation (`workspace_mode: branch`):** Supported. Team roles receive
   `--add-dir=<worktree_path>` while keeping `cwd` in their role folder for `AGENTS.md` loading.
 

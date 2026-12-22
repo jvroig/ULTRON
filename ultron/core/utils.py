@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from .constants import (
     BLUEPRINT_TIERS,
+    CLAUDE_EFFORT_LEVELS,
     CODEX_REASONING_EFFORTS,
     LEGACY_MODEL_ALIAS_NAMES,
     MODEL_ID_RE,
@@ -156,6 +157,23 @@ def resolve_codex_model(model: str) -> Optional[Tuple[str, Optional[str]]]:
         base, suffix = cleaned.rsplit(":", 1)
         if suffix in CODEX_REASONING_EFFORTS and base:
             return base, suffix
+    return cleaned, None
+
+
+def resolve_claude_model(model: str) -> Optional[Tuple[str, Optional[str]]]:
+    """Resolve a normalized ULTRON model string for Claude Code CLI (`--model <model>` + optional `--effort`).
+
+    Supports optional ':<effort>' suffix where effort in {'low', 'medium', 'high', 'xhigh', 'max'}.
+    Also supports 'inherit:<effort>' to keep Claude Code's default model while passing `--effort`.
+    Returns None for 'inherit', or (model_id_or_empty, effort_or_none).
+    """
+    cleaned = normalize_model(model)
+    if cleaned == "inherit":
+        return None
+    if ":" in cleaned:
+        base, suffix = cleaned.rsplit(":", 1)
+        if suffix in CLAUDE_EFFORT_LEVELS and base:
+            return ("" if base == "inherit" else base), suffix
     return cleaned, None
 
 

@@ -2521,6 +2521,55 @@ class ClaudeCodeLifecycleTestCase(unittest.TestCase):
                 self.core.spawn_team("ephem")
         self.assertTrue(self.core.get_team("ephem")["archived"])
 
+    def test_claude_code_model_effort_resolution_and_spawn_flags(self) -> None:
+        from ultron.core.core import CLAUDE_EFFORT_LEVELS, resolve_claude_model
+
+        self.assertIsNone(resolve_claude_model("inherit"))
+        self.assertEqual(resolve_claude_model("sonnet"), ("sonnet", None))
+        self.assertEqual(resolve_claude_model("ollama/qwen3-coder:32b"), ("ollama/qwen3-coder:32b", None))
+        for level in sorted(CLAUDE_EFFORT_LEVELS):
+            self.assertEqual(resolve_claude_model(f"claude-opus-5-5:{level}"), ("claude-opus-5-5", level))
+            self.assertEqual(resolve_claude_model(f"inherit:{level}"), ("", level))
+        with self.assertRaises(ValueError):
+            resolve_claude_model("medium")
+
+        self.core.create_team(
+            slug="eff",
+            name="Effort Pod",
+            mission="Verify --effort forwarding",
+            default_model="claude-opus-5-5:medium",
+        )
+        self.core.add_role(
+            team_slug="eff", role="dev", title="Dev", responsibilities="r", model="haiku"
+        )
+        self.core.add_role(
+            team_slug="eff", role="qa", title="QA", responsibilities="r", model="inherit:low", write_tools=False
+        )
+        res = self.core.spawn_team("eff")
+        by_agent = {s["agent_id"]: s for s in res["sessions"]}
+        self.assertEqual(by_agent["eff/lead"]["model"], "claude-opus-5-5:medium")
+        self.assertEqual(by_agent["eff/dev"]["model"], "haiku")
+        self.assertEqual(by_agent["eff/qa"]["model"], "inherit:low")
+
+        bg_by_name = {
+            c["args"][c["args"].index("-n") + 1]: c["args"]
+            for c in self.calls()
+            if c["args"] and c["args"][0] == "--bg"
+        }
+        lead_args = bg_by_name["ultron--eff--lead"]
+        self.assertEqual(lead_args[lead_args.index("--model") + 1], "claude-opus-5-5")
+        self.assertEqual(lead_args[lead_args.index("--effort") + 1], "medium")
+
+        dev_args = bg_by_name["ultron--eff--dev"]
+        self.assertEqual(dev_args[dev_args.index("--model") + 1], "haiku")
+        self.assertNotIn("--effort", dev_args)
+
+        qa_args = bg_by_name["ultron--eff--qa"]
+        self.assertNotIn("--model", qa_args)
+        self.assertEqual(qa_args[qa_args.index("--effort") + 1], "low")
+
+        self.core.stop_team("eff")
+
 
 class RenderSpawnGoldenTestCase(unittest.TestCase):
     def assert_matches_golden(self, harness: str) -> None:

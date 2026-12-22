@@ -1,6 +1,7 @@
 [
   {
     "agent_id": "api/lead",
+    "claude_effort": "",
     "claude_model": "ollama/qwen3-coder:32b",
     "initial_prompt": "Boot sequence for `api/lead` (API {Team} Team Leader): run the Wakeup Check from your role context.\nInitial directive: Ship {it}\n",
     "model_tier": "ollama/qwen3-coder:32b",
@@ -16,6 +17,7 @@
   },
   {
     "agent_id": "api/coder",
+    "claude_effort": "",
     "claude_model": "ollama/qwen3-coder:14b",
     "initial_prompt": "Boot sequence for `api/coder` (Coder): run the Wakeup Check from your role context.\nInitial directive: Ship {it}\n",
     "model_tier": "ollama/qwen3-coder:14b",
@@ -31,6 +33,7 @@
   },
   {
     "agent_id": "api/reviewer",
+    "claude_effort": "",
     "claude_model": "ollama/qwen3-coder:32b",
     "initial_prompt": "Boot sequence for `api/reviewer` (Reviewer): run the Wakeup Check from your role context.\nInitial directive: Ship {it}\n",
     "model_tier": "ollama/qwen3-coder:32b",
@@ -46,6 +49,7 @@
   },
   {
     "agent_id": "auth/lead",
+    "claude_effort": "",
     "claude_model": "",
     "initial_prompt": "Boot sequence for `auth/lead` (Auth Team Leader): run the Wakeup Check from your role context.\nInitial directive: Ship {it}\n",
     "model_tier": "inherit",
@@ -61,6 +65,7 @@
   },
   {
     "agent_id": "auth/dev",
+    "claude_effort": "",
     "claude_model": "",
     "initial_prompt": "Boot sequence for `auth/dev` (Dev): run the Wakeup Check from your role context.\nInitial directive: Ship {it}\n",
     "model_tier": "inherit",

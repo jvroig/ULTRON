@@ -28,7 +28,7 @@ from ..constants import (
     SUPPRESSING_MEMORY_FILES,
 )
 from ..fs_io import atomic_write_json
-from ..utils import detect_target_repo_guidelines, session_name_for, without_role_context_import
+from ..utils import detect_target_repo_guidelines, resolve_claude_model, session_name_for, without_role_context_import
 from .base import HarnessAdapter, _role_worktrees_from_specs
 
 if TYPE_CHECKING:
@@ -222,6 +222,19 @@ class ClaudeCodeAdapter(HarnessAdapter):
                 )
         self.check_auth_expiry(self.claude_bin())
 
+    def _build_launch_cmd(self, sp: Mapping[str, Any]) -> List[str]:
+        cmd = [
+            self.claude_bin(), "--bg", sp["initial_prompt"], "-n", sp["session_name"],
+            "--dangerously-skip-permissions",
+        ]
+        if sp["claude_model"]:
+            cmd += ["--model", sp["claude_model"]]
+        if sp.get("claude_effort"):
+            cmd += ["--effort", sp["claude_effort"]]
+        if sp["target_repo_abs"]:
+            cmd.append(f"--add-dir={sp['target_repo_abs']}")
+        return cmd
+
     def launch_roles(
         self, core: "UltronCore", team: Mapping[str, Any], specs: List[Dict[str, Any]]
     ) -> Tuple[Dict[str, str], Dict[str, str], List[Dict[str, Any]]]:
@@ -235,12 +248,7 @@ class ClaudeCodeAdapter(HarnessAdapter):
         addresses = {sp["role"]: sp["session_name"] for sp in specs}
         launched: Dict[str, str] = {}
         for sp in specs:
-            cmd = [self.claude_bin(), "--bg", sp["initial_prompt"], "-n", sp["session_name"],
-                   "--dangerously-skip-permissions"]
-            if sp["claude_model"]:
-                cmd += ["--model", sp["claude_model"]]
-            if sp["target_repo_abs"]:
-                cmd.append(f"--add-dir={sp['target_repo_abs']}")
+            cmd = self._build_launch_cmd(sp)
             res = subprocess.run(
                 cmd, cwd=sp["role_dir"], capture_output=True, text=True, timeout=120, env=self.launch_env()
             )
@@ -259,7 +267,7 @@ class ClaudeCodeAdapter(HarnessAdapter):
                 "harness": self.name,
                 "session_name": sp["session_name"],
                 "session_id": launched[sp["role"]],
-                "model": sp["claude_model"] or "inherit",
+                "model": sp.get("model_tier") or sp["claude_model"] or "inherit",
             }
             for sp in specs
         ]
@@ -300,12 +308,7 @@ class ClaudeCodeAdapter(HarnessAdapter):
         core.activate_team(team["slug"], addresses, harness=self.name, role_worktrees=role_worktrees)
         launched: Dict[str, str] = {}
         for sp in specs:
-            cmd = [self.claude_bin(), "--bg", sp["initial_prompt"], "-n", sp["session_name"],
-                   "--dangerously-skip-permissions"]
-            if sp["claude_model"]:
-                cmd += ["--model", sp["claude_model"]]
-            if sp["target_repo_abs"]:
-                cmd.append(f"--add-dir={sp['target_repo_abs']}")
+            cmd = self._build_launch_cmd(sp)
             res = subprocess.run(
                 cmd, cwd=sp["role_dir"], capture_output=True, text=True, timeout=120, env=self.launch_env()
             )
@@ -332,7 +335,8 @@ class ClaudeCodeAdapter(HarnessAdapter):
             "team_slug": team["slug"],
             "sessions": [
                 {"agent_id": sp["agent_id"], "session_name": sp["session_name"],
-                 "session_id": launched[sp["role"]], "model": sp["claude_model"] or "inherit"}
+                 "session_id": launched[sp["role"]],
+                 "model": sp.get("model_tier") or sp["claude_model"] or "inherit"}
                 for sp in specs
             ],
             "status": team_after["status"],
@@ -411,6 +415,8 @@ class ClaudeCodeAdapter(HarnessAdapter):
             boot_prompt += f"Initial directive: {ctx['mission_brief']}\n"
         else:
             boot_prompt += "Then await doorbelled tasks on the board; end your turn without polling."
+        resolved = resolve_claude_model(r["model"])
+        claude_model, claude_effort = resolved if resolved else ("", "")
         return {
             "agent_id": aid,
             "team_slug": ctx["team_slug"],
@@ -421,7 +427,8 @@ class ClaudeCodeAdapter(HarnessAdapter):
             "role_dir": str(role_dir.resolve()),
             "session_name": session_name,
             "model_tier": r["model"],
-            "claude_model": "" if r["model"] == "inherit" else r["model"],
+            "claude_model": claude_model,
+            "claude_effort": claude_effort or "",
             "workspace_mode": team["workspace_mode"],
             "role_context": role_context,
             "initial_prompt": boot_prompt,

@@ -21,6 +21,7 @@ LEGACY_MODEL_ALIAS_NAMES = frozenset({"flash_lite", "flash", "pro"})
 MODEL_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._:/@-]{1,127}$")
 DEFAULT_MODEL = "inherit"
 CODEX_REASONING_EFFORTS = frozenset({"low", "medium", "high", "xhigh"})
+CLAUDE_EFFORT_LEVELS = frozenset({"low", "medium", "high", "xhigh", "max"})
 MODEL_PREFS_ENV = "ULTRON_MODEL_PREFERENCES_FILE"
 MODEL_PREFS_SCHEMA_VERSION = 1
 VALID_PROVIDER_KINDS = frozenset({"local", "remote"})
