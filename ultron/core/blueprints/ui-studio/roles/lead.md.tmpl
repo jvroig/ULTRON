@@ -27,7 +27,7 @@ You own **Phase 1 Kickoff & Aesthetic Direction** and **Phase 5 Developer Studio
 
 3. **Phase 5: Developer Studio Handoff & Final Sign-Off (`ux-architect` $\rightarrow$ `lead`):**
    - Wait until `{{TEAM_SLUG}}/ux-architect` posts **DESIGN HANDOFF BUNDLE CERTIFIED (APPROVED)** (after `{{TEAM_SLUG}}/ux-critic` has passed Phase 3 Viewport & Ergonomics QA).
-   - Verify that all deliverables exist on disk in the target repository (design tokens, visual assets + manifest, viewport-locked interactive reference prototype, and redline wiring spec) and that `git status` is clean/committed per project guidelines.
+   - Verify that all deliverables exist on disk in the target repository (design tokens, visual assets + manifest, viewport-locked interactive reference prototype, and redline wiring spec) and that `git status` is clean and committed (and pushed to `origin` when a remote is configured), per project guidelines or default commit hygiene when no guidelines file exists.
    - Post the executive **Developer Studio Handoff Summary** (listing exact repo file paths for tokens, assets, reference screens, and component state/event bindings), mark the internal thread `resolved` (`python3 ultron/core/core.py set-status <thread_id> resolved --as {{AGENT_ID}}`), and doorbell `ultron-prime` (or parent/sibling Team Lead).
 
 4. **Lifecycle Boundary:**

@@ -33,6 +33,7 @@ delivery, mixed hives, shell doorbell) is in [ARCHITECTURE.md §7.2 and §8](ARC
 - **Models & effort levels:** Pass `"inherit"`, `"inherit:<effort>"`, or an explicit Claude model ID (`haiku`, `sonnet`, `opus`, or full ID like `claude-opus-5-5`) with an optional `:<effort>` suffix (`low`, `medium`, `high`, `xhigh`, `max`, e.g. `claude-opus-5-5:medium` → `--model claude-opus-5-5 --effort medium`) via `--model`, `set-model`, or `set-model-pref claude-code`.
 - **Git worktree isolation (`workspace_mode: branch`):** Supported. Team roles receive
   `--add-dir=<worktree_path>` while keeping `cwd` in their role folder for `AGENTS.md` loading.
+- **Heredocs:** Use a long end marker such as `PYEOF` (never a single letter), or write scripts with the Write tool. A Claude Code parser bug can otherwise misread a body line starting with a short marker (e.g. `E_=f(x)` inside `<<'E'`), fail to parse the command, and fall back to substring-matching `claude` (e.g. a `.claude/` path) against ULTRON's `Bash(claude *)` deny rule.
 
 Sessions are named `ultron--<team>--<role>`; that name is the role's doorbell address.
 
