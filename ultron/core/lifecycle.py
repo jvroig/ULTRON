@@ -522,12 +522,31 @@ class LifecycleMixin:
         return result
 
     def probe_liveness(
-        self, team_slug: Optional[str] = None, harness: Optional[str] = None, explain: bool = False
+        self,
+        team_slug: Optional[str] = None,
+        harness: Optional[str] = None,
+        explain: bool = False,
+        problems_only: bool = False,
     ) -> Dict[str, Any]:
         fallback = resolve_harness_or_blank(harness, self)
         clean_team = validate_slug(team_slug, "team slug") if team_slug else None
         if clean_team and not self.get_team(clean_team):
             raise ValueError(f"Team '{clean_team}' does not exist.")
+        if not self.sessions_file.is_file():
+            return {
+                "harnesses": [],
+                "agents": {},
+                "next_steps": [],
+                "summary": {
+                    "total": 0,
+                    "alive": 0,
+                    "gone": 0,
+                    "errored": 0,
+                    "other": 0,
+                    "teams_total": 0,
+                    "teams_with_problems": 0,
+                },
+            }
         with self._lock(exclusive=False):
             sessions = self._read_sessions_unlocked()
             teams_by_slug, _, _ = self._scan_state_unlocked()
@@ -570,10 +589,46 @@ class LifecycleMixin:
                         a_res["explain"] = explain_info
                 merged["agents"].update(res["agents"])
                 merged["next_steps"] += res["next_steps"]
+        total = len(merged["agents"])
+        alive = 0
+        gone = 0
+        errored = 0
+        other = 0
+        teams_all: Set[str] = set()
+        teams_prob: Set[str] = set()
         for aid, a_res in merged["agents"].items():
             t_slug = aid.split("/")[0] if "/" in aid else None
             t_obj = teams_by_slug.get(t_slug) if t_slug else None
             a_res["campaign"] = t_obj.get("campaign", "off") if t_obj else "off"
+            if t_slug:
+                teams_all.add(t_slug)
+            st = a_res.get("state")
+            if st == "alive":
+                alive += 1
+            else:
+                if t_slug:
+                    teams_prob.add(t_slug)
+                if st == "gone":
+                    gone += 1
+                elif st == "errored":
+                    errored += 1
+                else:
+                    other += 1
+        merged["summary"] = {
+            "total": total,
+            "alive": alive,
+            "gone": gone,
+            "errored": errored,
+            "other": other,
+            "teams_total": len(teams_all),
+            "teams_with_problems": len(teams_prob),
+        }
+        if problems_only:
+            merged["agents"] = {
+                aid: a_res
+                for aid, a_res in merged["agents"].items()
+                if a_res.get("state") != "alive"
+            }
         return merged
 
     def doorbell(

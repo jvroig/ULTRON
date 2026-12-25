@@ -1943,14 +1943,24 @@ class UltronCoreTestCase(unittest.TestCase):
         self.assertEqual(bad_off.returncode, 1)
         self.assertIn("--offset must be >= 0", bad_off.stderr)
 
-        # search --category + --tag matches reply in tagged thread + --offset paging
+        # search --category + --tag matches post-level p["tags"] (no thread-level agg_tags bleed) + --offset paging
         sr_match = self.run_cli(
-            "search", "caveat", "--as", "alpha/dev", "--category", "lesson", "--tag", "auth", "--json"
+            "search", "caveat", "--as", "alpha/dev", "--category", "lesson", "--tag", "worktree", "--json"
         )
         self.assertEqual(sr_match.returncode, 0, msg=sr_match.stderr)
         hits = json.loads(sr_match.stdout)
         self.assertEqual(len(hits), 1)
         self.assertEqual(hits[0]["thread_id"], t1["thread_id"])
+        sr_root_tag = self.run_cli(
+            "search", "rotation", "--as", "alpha/dev", "--category", "lesson", "--tag", "auth", "--json"
+        )
+        self.assertEqual(sr_root_tag.returncode, 0, msg=sr_root_tag.stderr)
+        self.assertEqual(len(json.loads(sr_root_tag.stdout)), 1)
+        sr_no_bleed = self.run_cli(
+            "search", "caveat", "--as", "alpha/dev", "--category", "lesson", "--tag", "auth", "--json"
+        )
+        self.assertEqual(sr_no_bleed.returncode, 0, msg=sr_no_bleed.stderr)
+        self.assertEqual(json.loads(sr_no_bleed.stdout), [])
         sr_miss = self.run_cli(
             "search", "caveat", "--as", "alpha/dev", "--category", "task", "--json"
         )
@@ -5634,6 +5644,404 @@ class DoorbellVerificationTestCase(unittest.TestCase):
             self.assertIn(PRIME_ID, cmd)
             self.assertIn("teamcodex/lead", cmd)
         self.assertEqual(list(outbox_dir.glob("*.json")), [])
+
+    def test_parse_iso_utc_and_since_cutoff(self) -> None:
+        from datetime import datetime, timedelta, timezone
+        from ultron.core.core import parse_iso_utc, parse_since_cutoff
+
+        # Microsecond=0 vs !=0 compares chronologically rather than ASCII '.' < 'Z'
+        dt_zero = parse_iso_utc("2026-12-25T10:00:00Z")
+        dt_frac = parse_iso_utc("2026-12-25T10:00:00.500000Z")
+        self.assertLess(dt_zero, dt_frac)
+        self.assertEqual(dt_zero.tzinfo, timezone.utc)
+
+        dt_offset = parse_iso_utc("2026-12-25T18:00:00+08:00")
+        self.assertEqual(dt_offset, dt_zero)
+
+        ref = datetime(2026, 12, 25, 12, 0, 0, tzinfo=timezone.utc)
+        self.assertEqual(parse_since_cutoff("90s", ref), ref - timedelta(seconds=90))
+        self.assertEqual(parse_since_cutoff("30m", ref), ref - timedelta(minutes=30))
+        self.assertEqual(parse_since_cutoff("2h", ref), ref - timedelta(hours=2))
+        self.assertEqual(parse_since_cutoff("7d", ref), ref - timedelta(days=7))
+        self.assertEqual(parse_since_cutoff("2026-12-25T10:00:00Z", ref), dt_zero)
+        # Naive now_utc normalizes cleanly to UTC
+        self.assertEqual(parse_since_cutoff("1h", datetime(2026, 12, 25, 12, 0, 0)), ref - timedelta(hours=1))
+
+        for bad in ("", "   ", "0s", "0m", "0h", "-5m", "bad-ts", "2w"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parse_since_cutoff(bad, ref)
+
+    def test_digest_post_level_filtering_tags_since_and_search_fix(self) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        self.core.register_prime("uuid-prime")
+        self.core.create_team(slug="alpha", name="Alpha", mission="Digest test")
+        self.core.add_role("alpha", role="dev", title="Dev", responsibilities="Code")
+
+        t = self.core.create_thread(
+            title="Buried Status Thread",
+            author="alpha/lead",
+            content="Initial kickoff",
+            visibility="team",
+            tags="task",
+        )
+        tid = t["thread_id"]
+        status_post = self.core.add_post(
+            tid,
+            author="alpha/lead",
+            content="Done: X\nNow: Y\nDecisions: none\nRisks: none\nNeeded: none",
+            tags="status,milestone",
+        )
+        # Bury the status post behind 12 routine replies
+        for i in range(12):
+            self.core.add_post(tid, author="alpha/dev", content=f"Routine update {i} about milestone", tags="note")
+
+        # Post-level digest recovers the buried status post cleanly
+        res = self.core.digest_posts(
+            as_agent="alpha/lead",
+            tags=["status", "milestone"],
+            latest_per_thread=True,
+        )
+        self.assertEqual(res["total"], 1)
+        self.assertEqual(res["items"][0]["post_id"], status_post["post_id"])
+
+        # Strict AND-semantics: status + nonexistent fails
+        res_and = self.core.digest_posts(as_agent="alpha/lead", tags="status,nonexistent")
+        self.assertEqual(res_and["total"], 0)
+
+        # Comma-separated --status validation + filtering
+        self.core.set_thread_status(tid, "in_progress", as_agent="alpha/lead")
+        res_st = self.core.digest_posts(
+            as_agent="alpha/lead", status="open,in_progress", tags="status"
+        )
+        self.assertEqual(res_st["total"], 1)
+        with self.assertRaises(ValueError):
+            self.core.digest_posts(as_agent="alpha/lead", status="open,bogus")
+        with self.assertRaises(ValueError):
+            self.core.digest_posts(as_agent="alpha/lead", status=" , ")
+        with self.assertRaises(ValueError):
+            self.core.digest_posts(as_agent="alpha/lead", max_chars=-1)
+
+        # search --tag fix (board.py:717): matches post-level p["tags"], NOT thread-level agg_tags
+        hits = self.core.search("Routine update", as_agent="alpha/lead", tags="status")
+        self.assertEqual(hits, [])
+        hits_status = self.core.search("Done: X", as_agent="alpha/lead", tags="status")
+        self.assertEqual(len(hits_status), 1)
+        self.assertEqual(hits_status[0]["post_id"], status_post["post_id"])
+
+        # Truncation in --json + CLI footer without --tail 5
+        rc, out, err = self._run_main(
+            [
+                "digest",
+                "--as",
+                "alpha/lead",
+                "--tag",
+                "status",
+                "--max-chars",
+                "20",
+                "--json",
+            ]
+        )
+        self.assertEqual(rc, 0, err)
+        parsed = json.loads(out)
+        self.assertTrue(parsed["items"][0]["truncated"])
+        self.assertLessEqual(len(parsed["items"][0]["content"]), 20)
+
+        rc_txt, out_txt, err_txt = self._run_main(
+            ["digest", "--as", "alpha/lead", "--tag", "status", "--max-chars", "20"]
+        )
+        self.assertEqual(rc_txt, 0, err_txt)
+        self.assertIn(status_post["post_id"], out_txt)
+        self.assertIn(f"view {tid} --full", out_txt)
+        self.assertIn("--max-chars 0", out_txt)
+        self.assertNotIn("--tail 5", out_txt)
+
+        # Lossless --max-chars 0
+        res_full = self.core.digest_posts(as_agent="alpha/lead", tags="status", max_chars=0)
+        self.assertFalse(res_full["items"][0]["truncated"])
+        self.assertIn("Needed: none", res_full["items"][0]["content"])
+
+        # --since inclusive >= UTC comparison (also tests microsecond=0 vs !=0)
+        t_path = self.core.threads_dir / f"{tid}.jsonl"
+        lines = t_path.read_text(encoding="utf-8").splitlines()
+        events = [json.loads(line) for line in lines]
+        base_dt = datetime(2026, 12, 25, 10, 0, 0, tzinfo=timezone.utc)
+        for idx, ev in enumerate(events):
+            if idx == 0:
+                ev["created_at"] = "2026-12-25T08:00:00Z"
+            elif ev.get("post_id") == status_post["post_id"]:
+                ev["created_at"] = "2026-12-25T10:00:00Z"
+            else:
+                ev["created_at"] = (base_dt + timedelta(minutes=idx + 1)).isoformat().replace("+00:00", "Z")
+        t_path.write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+
+        since_eq = self.core.digest_posts(
+            as_agent="alpha/lead", tags="status", since="2026-12-25T10:00:00Z"
+        )
+        self.assertEqual(since_eq["total"], 1)
+        since_after = self.core.digest_posts(
+            as_agent="alpha/lead", tags="status", since="2026-12-25T10:00:00.100000Z"
+        )
+        self.assertEqual(since_after["total"], 0)
+
+    def test_digest_unanswered_channels_fractal_routing_and_virgin_repo(self) -> None:
+        # 1. Virgin-repo lazy-store invariant in isolated TemporaryDirectory
+        with tempfile.TemporaryDirectory() as tmpdir:
+            vroot = Path(tmpdir)
+            vcore = UltronCore(repo_root=vroot)
+            self.assertFalse((vroot / "ultron" / "core" / ".runtime" / ".lock").exists())
+            self.assertFalse((vroot / "ultron" / "core" / ".runtime" / "sessions.json").exists())
+
+            empty_d = vcore.digest_posts(as_agent=PRIME_ID, unanswered=True)
+            self.assertEqual(empty_d["items"], [])
+            self.assertEqual(empty_d["total"], 0)
+            self.assertEqual(vcore.list_decisions(since="6h"), [])
+            lv_empty = vcore.probe_liveness(problems_only=True)
+            self.assertEqual(lv_empty["summary"]["total"], 0)
+            self.assertFalse((vroot / "ultron" / "core" / ".runtime" / ".lock").exists())
+            self.assertFalse((vroot / "ultron" / "core" / ".runtime" / "sessions.json").exists())
+
+        # 2. Setup L1 + L2 + lateral sibling
+        self.core.register_prime("uuid-prime")
+        self.core.create_team(slug="l1", name="Layer 1", mission="Supervisor")
+        self.core.create_team(slug="l2", parent_team="l1", name="Layer 2", mission="Worker pod")
+        self.core.add_role("l2", role="dev", title="Dev", responsibilities="Code")
+        self.core.add_role("l2", role="qa", title="QA", responsibilities="Test")
+        self.core.create_team(slug="audit", name="Audit", mission="Sibling guild")
+        self.core.activate_team("l1", {"lead": "uuid-l1"})
+        self.core.activate_team("l2", {"lead": "uuid-l2", "dev": "uuid-dev", "qa": "uuid-qa"})
+        self.core.activate_team("audit", {"lead": "uuid-audit"})
+
+        # Thread A: L2 specialist blocker -> L2/lead, then L2/lead escalates -> L1/lead (not PRIME!)
+        th_a = self.core.create_thread(
+            title="L2 Work",
+            author="l2/lead",
+            content="Start L2 work",
+            visibility="team",
+            with_team="audit",  # must NOT hijack escalation target
+        )
+        b_post = self.core.add_post(th_a["thread_id"], author="l2/dev", content="Blocked on schema", tags="blocker")
+
+        # Tagless --unanswered for l2/lead surfaces blocker; PRIME sees 0 leaks
+        l2_inbox = self.core.digest_posts(as_agent="l2/lead", unanswered=True)
+        self.assertEqual([i["post_id"] for i in l2_inbox["items"]], [b_post["post_id"]])
+        self.assertEqual(l2_inbox["items"][0]["unanswered_channel"], "blocker")
+        self.assertEqual(l2_inbox["items"][0]["unanswered_target"], "l2/lead")
+        self.assertEqual(self.core.digest_posts(as_agent=PRIME_ID, unanswered=True)["total"], 0)
+
+        # Simultaneous independent channel check on th_a (team=l2, with_team=audit):
+        # l2/qa posts escalate while l2/dev blocker is still open -> l2/lead still sees b_post (not swallowed),
+        # and l1/lead cannot see th_a (strict visibility isolation)
+        e_qa = self.core.add_post(th_a["thread_id"], author="l2/qa", content="Need L1 ruling", tags="escalate")
+        self.assertEqual(self.core.digest_posts(as_agent="l1/lead", unanswered=True)["total"], 0)
+        self.assertEqual([i["post_id"] for i in self.core.digest_posts(as_agent="l2/lead", unanswered=True)["items"]], [b_post["post_id"]])
+
+        # L2/lead replies with escalate -> clears l2/lead blocker AND opens L2->L1 escalate (visible to PRIME only with --include-child-layers)
+        e_lead = self.core.add_post(th_a["thread_id"], author="l2/lead", content="Escalating to L1", tags="escalate")
+        self.assertEqual(self.core.digest_posts(as_agent="l2/lead", unanswered=True)["total"], 0)
+        self.assertEqual(self.core.digest_posts(as_agent=PRIME_ID, unanswered=True)["total"], 0)
+
+        # Thread B (team=l2, with_team=l1): simultaneous blocker->l2/lead + escalate->l1/lead on same thread, 0 leaks to PRIME
+        th_b = self.core.create_thread(
+            title="L2->L1 Escalation",
+            author="l2/lead",
+            content="Joint L2-L1 thread",
+            visibility="team",
+            with_team="l1",
+        )
+        b_b = self.core.add_post(th_b["thread_id"], author="l2/dev", content="Need l2/lead", tags="blocker")
+        e_b = self.core.add_post(th_b["thread_id"], author="l2/lead", content="Escalating scope issue", tags="escalation")  # legacy synonym
+        #Wait: l2/lead posting e_b cleared b_b; test simultaneous open channels by adding another blocker after e_b
+        b_b2 = self.core.add_post(th_b["thread_id"], author="l2/dev", content="Another blocker", tags="blocker")
+        self.assertEqual(self.core.digest_posts(as_agent=PRIME_ID, unanswered=True)["total"], 0)
+        self.assertEqual([i["post_id"] for i in self.core.digest_posts(as_agent="l2/lead", unanswered=True)["items"]], [b_b2["post_id"]])
+        l1_th_b = self.core.digest_posts(as_agent="l1/lead", unanswered=True)
+        self.assertEqual([i["post_id"] for i in l1_th_b["items"]], [e_b["post_id"]])
+        # audit/lead (unrelated) cannot see th_b
+        self.assertEqual(self.core.digest_posts(as_agent="audit/lead", unanswered=True)["total"], 0)
+
+        # --include-child-layers exposes L2->L1 escalation to PRIME
+        prime_incl = self.core.digest_posts(as_agent=PRIME_ID, unanswered=True, include_child_layers=True)
+        incl_pids = {i["post_id"] for i in prime_incl["items"]}
+        self.assertIn(e_b["post_id"], incl_pids)
+        self.assertIn(e_lead["post_id"], incl_pids)
+
+        # Legacy category="escalation" root thread on L1 routes to PRIME
+        th_leg = self.core.create_thread(
+            title="Legacy Category Escalation",
+            author="l1/lead",
+            content="Urgent L1 escalation",
+            category="escalation",
+            visibility="team",
+        )
+        prime_inbox = self.core.digest_posts(as_agent=PRIME_ID, unanswered=True)
+        self.assertEqual([i["post_id"] for i in prime_inbox["items"]], [th_leg["post_id"]])
+
+        # PRIME reply (even with --tags escalate/blocker) clears open_escalates and never sets author_team=team_slug
+        self.core.add_post(th_leg["thread_id"], author=PRIME_ID, content="Resolved by Prime", tags="blocker,escalate")
+        self.assertEqual(self.core.digest_posts(as_agent=PRIME_ID, unanswered=True)["total"], 0)
+        self.assertEqual(self.core.digest_posts(as_agent="l1/lead", unanswered=True)["items"][0]["post_id"], e_b["post_id"])
+
+        # L1/lead reply clears th_b escalation; empty unanswered CLI output check
+        self.core.add_post(th_b["thread_id"], author="l1/lead", content="Approved pivot")
+        self.assertEqual(self.core.digest_posts(as_agent="l1/lead", unanswered=True)["total"], 0)
+        rc, out, err = self._run_main(["digest", "--as", "l1/lead", "--unanswered"])
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(out.strip(), "[ULTRON Digest] 0 unanswered post(s) matched.")
+
+        # Disabled parent fallback: when l1 is disabled, unresolved L2 escalations fail-safe to PRIME
+        self.core.set_thread_status(th_a["thread_id"], "resolved", as_agent=PRIME_ID)
+        self.core.disable_team("l2")
+        self.core.disable_team("l1")
+        self.core.activate_team("l2", {"lead": "uuid-l2-2"}, allow_detached=True, partial=True)
+        th_fb = self.core.create_thread(
+            title="Fallback Escalation",
+            author="l2/lead",
+            content="Parent disabled fallback",
+            visibility="team",
+            tags="escalate",
+        )
+        self.assertEqual(
+            [i["post_id"] for i in self.core.digest_posts(as_agent=PRIME_ID, unanswered=True)["items"]],
+            [th_fb["post_id"]],
+        )
+        # Resolved thread skipped by default when --status is omitted
+        self.core.set_thread_status(th_fb["thread_id"], "resolved", as_agent=PRIME_ID)
+        self.assertEqual(self.core.digest_posts(as_agent=PRIME_ID, unanswered=True)["total"], 0)
+
+    def test_decisions_since_and_cli(self) -> None:
+        from datetime import datetime, timedelta, timezone
+
+        d_old = self.core.log_decision(title="Old", decision="Keep old", tags="arch")
+        d_new = self.core.log_decision(title="Recent", decision="Use new", tags="arch")
+
+        # Rewrite d_old timestamps to 10 days ago
+        old_path = self.core.decisions_dir / f"{d_old['id']}.jsonl"
+        old_ts = (datetime.now(timezone.utc) - timedelta(days=10)).isoformat().replace("+00:00", "Z")
+        ev = json.loads(old_path.read_text(encoding="utf-8").strip())
+        ev["created_at"] = old_ts
+        old_path.write_text(json.dumps(ev) + "\n", encoding="utf-8")
+
+        recent = self.core.list_decisions(since="2h")
+        self.assertEqual([d["id"] for d in recent], [d_new["id"]])
+
+        # Reviewing d_old updates its updated_at so it shows up in --since 2h
+        self.core.review_decision(d_old["id"], "approved", notes="Re-confirmed")
+        rc, out, err = self._run_main(["decisions", "--since", "2h", "--json"])
+        self.assertEqual(rc, 0, err)
+        ids = {d["id"] for d in json.loads(out)}
+        self.assertEqual(ids, {d_old["id"], d_new["id"]})
+
+        rc_bad, _, err_bad = self._run_main(["decisions", "--since", "0h"])
+        self.assertEqual(rc_bad, 1)
+        self.assertIn("--since duration must be > 0", err_bad)
+
+    def test_liveness_problems_only_scoped_directory_and_parallel_probes(self) -> None:
+        import subprocess
+        from ultron.core.core import AntigravityAdapter, OpenCodeAdapter
+
+        self.core.register_prime("uuid-prime")
+        self.core.create_team(slug="parent", name="Parent", mission="Lead child", harness="antigravity")
+        self.core.create_team(slug="child-a", parent_team="parent", name="Child A", mission="A", harness="antigravity")
+        self.core.create_team(slug="child-b", parent_team="parent", name="Child B", mission="B", harness="antigravity")
+        self.core.activate_team("parent", {"lead": "cid-p-lead"})
+        self.core.activate_team("child-a", {"lead": "cid-a-lead"})
+        # child-b stays disabled -> active_child_teams == 1
+
+        def fake_agentapi_run(cmd, **kwargs):
+            cid = cmd[-1]
+            if cid == "cid-p-lead":
+                raise subprocess.TimeoutExpired(cmd=cmd, timeout=kwargs.get("timeout", 5))
+            cp = mock.Mock()
+            cp.returncode = 0
+            cp.stdout = json.dumps({"response": {"conversationMetadata": {"status": "idle"}}})
+            cp.stderr = ""
+            return cp
+
+        with (
+            mock.patch.object(AntigravityAdapter, "live_daemon_env", return_value={"ANTIGRAVITY_LS_ADDRESS": "x", "ANTIGRAVITY_CSRF_TOKEN": "y"}),
+            mock.patch.object(AntigravityAdapter, "agentapi_bin", return_value="agentapi"),
+            mock.patch("ultron.core.adapters.antigravity.subprocess.run", side_effect=fake_agentapi_run),
+        ):
+            # Healthy child-a -> --problems-only returns < 500B summary and exit 0
+            rc_ok, out_ok, err_ok = self._run_main(["liveness", "child-a", "--problems-only"])
+            self.assertEqual(rc_ok, 0, err_ok)
+            self.assertLess(len(out_ok.encode("utf-8")), 500)
+            self.assertIn("1/1 active role(s)", out_ok)
+
+            # All teams: parent/lead timed out -> state='errored', child-a/lead alive -> filtered out by problems_only
+            rc_err, out_err, _ = self._run_main(["liveness", "--problems-only", "--json"])
+            self.assertEqual(rc_err, 1)
+            payload = json.loads(out_err)
+            self.assertEqual(payload["summary"], {
+                "total": 2,
+                "alive": 1,
+                "gone": 0,
+                "errored": 1,
+                "other": 0,
+                "teams_total": 2,
+                "teams_with_problems": 1,
+            })
+            self.assertEqual(list(payload["agents"].keys()), ["parent/lead"])
+            self.assertEqual(payload["agents"]["parent/lead"]["state"], "errored")
+
+        # directory <team>/<role> scopes probe_liveness to that team; ultron-prime skips probe
+        with mock.patch.object(self.core, "probe_liveness", return_value={"agents": {"parent/lead": {"state": "alive"}}}) as probe_mock:
+            d_lead = self.core.directory("parent/lead")
+            self.assertEqual(d_lead["active_child_teams"], 1)
+            probe_mock.assert_called_once_with(team_slug="parent")
+
+            probe_mock.reset_mock()
+            d_prime = self.core.directory(PRIME_ID)
+            self.assertEqual(d_prime["active_child_teams"], 0)
+            probe_mock.assert_not_called()
+
+        # directory parent/lead CLI shows Active Child Teams: 1
+        with mock.patch.object(UltronCore, "probe_liveness", return_value={"agents": {"parent/lead": {"state": "alive"}}}):
+            rc_dir, out_dir, err_dir = self._run_main(["directory", "parent/lead"])
+            self.assertEqual(rc_dir, 0, err_dir)
+            self.assertIn("Active Child Teams: 1", out_dir)
+
+        # OpenCodeAdapter.probe scopes /session/status to queried agents' directories only
+        oc = OpenCodeAdapter()
+        seen_queries = []
+
+        def fake_req(method, path, query=None, **kwargs):
+            if path == "/experimental/session":
+                return 200, [
+                    {"id": "ses-1", "directory": "/tmp/dir1"},
+                    {"id": "ses-2", "directory": "/tmp/dir2"},
+                ]
+            if path == "/session/status":
+                seen_queries.append(query)
+                return 200, {"ses-1": {"type": "idle"}}
+            return 200, {}
+
+        with (
+            mock.patch.object(oc, "check_health", return_value={}),
+            mock.patch.object(oc, "_request", side_effect=fake_req),
+        ):
+            oc_res = oc.probe({"parent/lead": {"session_id": "ses-1"}})
+            self.assertEqual(oc_res["agents"]["parent/lead"]["state"], "alive")
+            self.assertEqual(seen_queries, [{"directory": "/tmp/dir1"}])
+
+    def test_gitignore_ignores_role_workspace_scratch_but_preserves_gitkeep(self) -> None:
+        cp_ign = subprocess.run(
+            ["git", "check-ignore", "ultron/hive/demo/roles/dev/workspace/scratch.py"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(cp_ign.returncode, 0, cp_ign.stderr)
+        cp_keep = subprocess.run(
+            ["git", "check-ignore", "ultron/hive/demo/roles/dev/workspace/.gitkeep"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(cp_keep.returncode, 1, cp_keep.stdout)
 
 
 if __name__ == "__main__":

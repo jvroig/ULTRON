@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import os
 from pathlib import Path
@@ -24,9 +24,62 @@ from .constants import (
 )
 
 
+_SINCE_DUR_RE = re.compile(r"^(\d+)([smhd])$", re.IGNORECASE)
+
+
 def now_iso() -> str:
     """UTC ISO-8601 timestamp with microsecond precision for deterministic event ordering."""
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def parse_iso_utc(raw: str) -> datetime:
+    """Parse an ISO-8601 timestamp string into a timezone-aware UTC datetime."""
+    if not isinstance(raw, str):
+        raise ValueError("Timestamp cannot be empty.")
+    cleaned = raw.strip()
+    if not cleaned:
+        raise ValueError("Timestamp cannot be empty.")
+    if cleaned[-1] in ("Z", "z"):
+        cleaned = cleaned[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(cleaned)
+    except ValueError as exc:
+        raise ValueError(f"Invalid ISO-8601 timestamp '{raw}'.") from exc
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def parse_since_cutoff(since: str, now_utc: Optional[datetime] = None) -> datetime:
+    """Parse a relative duration (e.g. 30m, 2h, 7d, 90s) or ISO-8601 timestamp into a UTC cutoff datetime."""
+    if now_utc is None:
+        ref_now = datetime.now(timezone.utc)
+    elif now_utc.tzinfo is None:
+        ref_now = now_utc.replace(tzinfo=timezone.utc)
+    else:
+        ref_now = now_utc.astimezone(timezone.utc)
+
+    if not isinstance(since, str):
+        raise ValueError("--since cannot be empty.")
+    cleaned = since.strip()
+    if not cleaned:
+        raise ValueError("--since cannot be empty.")
+
+    match = _SINCE_DUR_RE.fullmatch(cleaned)
+    if match:
+        val = int(match.group(1))
+        if val <= 0:
+            raise ValueError("--since duration must be > 0 (e.g. 30m, 2h, 7d, 90s).")
+        unit = match.group(2).lower()
+        unit_map = {"s": "seconds", "m": "minutes", "h": "hours", "d": "days"}
+        return ref_now - timedelta(**{unit_map[unit]: val})
+
+    try:
+        return parse_iso_utc(cleaned)
+    except ValueError as exc:
+        raise ValueError(
+            f"Invalid --since value '{since}'. Expected duration (e.g. 30m, 2h, 7d) or ISO-8601 timestamp."
+        ) from exc
 
 
 def generate_thread_id() -> str:

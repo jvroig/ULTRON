@@ -790,11 +790,15 @@ class TeamsMixin:
         clean_team = validate_slug(team_slug, "team slug") if team_slug else None
         clean_owns = owns.strip().lower() if owns else None
 
+        probe_team = clean_team or (
+            clean_aid.split("/", 1)[0] if clean_aid and "/" in clean_aid else None
+        )
+        skip_probe = no_probe or (clean_aid == PRIME_ID and not clean_team)
         liveness_map: Dict[str, str] = {}
         probe_error: Optional[str] = None
-        if not no_probe:
+        if not skip_probe:
             try:
-                probe_res = self.probe_liveness(team_slug=clean_team)
+                probe_res = self.probe_liveness(team_slug=probe_team)
                 for a_id, p_info in probe_res.get("agents", {}).items():
                     liveness_map[a_id] = p_info.get("state", "unknown")
             except Exception as exc:
@@ -873,7 +877,13 @@ class TeamsMixin:
             else:
                 running = "gone"
 
+            active_child_teams = (
+                sum(1 for c in team.get("child_teams", []) if c.get("status") == "active")
+                if team and agent.get("role") == "lead"
+                else 0
+            )
             entry = {
+                "active_child_teams": active_child_teams,
                 "agent_id": aid,
                 "team": t_slug or ("HQ" if aid == PRIME_ID else None),
                 "role": agent.get("role", "prime" if aid == PRIME_ID else "unknown"),

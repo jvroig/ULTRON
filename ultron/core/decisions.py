@@ -20,6 +20,8 @@ from .utils import (
     normalize_agent_id,
     normalize_tags_str,
     now_iso,
+    parse_iso_utc,
+    parse_since_cutoff,
     parse_tags,
     slice_page,
     tags_match,
@@ -345,6 +347,7 @@ class DecisionsMixin:
         pending_only: bool = False,
         tags: Optional[Any] = None,
         include_overruled: bool = False,
+        since: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         target_status = "pending_review" if pending_only else (
             review_status.strip().lower() if review_status else None
@@ -361,7 +364,11 @@ class DecisionsMixin:
             raise ValueError(f"Invalid scope '{scope}'.")
         clean_proj = validate_slug(project_slug, "project slug") if project_slug else None
         clean_team = validate_slug(team_slug, "team slug") if team_slug else None
+        cutoff_dt = parse_since_cutoff(since) if since is not None else None
         req_tags = parse_tags(tags)
+
+        if not self.decisions_dir.is_dir() or not any(self.decisions_dir.glob("*.jsonl")):
+            return []
 
         with self._lock(exclusive=False):
             decisions = self._load_all_decisions_unlocked()
@@ -380,6 +387,8 @@ class DecisionsMixin:
                 continue
             if clean_team and d["team_slug"] != clean_team:
                 continue
+            if cutoff_dt is not None and parse_iso_utc(d["updated_at"]) < cutoff_dt:
+                continue
             if req_tags and not tags_match(d.get("tags", ""), req_tags):
                 continue
             out.append(d)
@@ -395,6 +404,7 @@ class DecisionsMixin:
         pending_only: bool = False,
         tags: Optional[Any] = None,
         include_overruled: bool = False,
+        since: Optional[str] = None,
         limit: int = 25,
         offset: int = 0,
     ) -> Tuple[List[Dict[str, Any]], int]:
@@ -407,6 +417,7 @@ class DecisionsMixin:
             pending_only=pending_only,
             tags=tags,
             include_overruled=include_overruled,
+            since=since,
         )
         return slice_page(matched, limit, offset)
 
@@ -420,6 +431,7 @@ class DecisionsMixin:
         pending_only: bool = False,
         tags: Optional[Any] = None,
         include_overruled: bool = False,
+        since: Optional[str] = None,
         limit: int = 25,
         offset: int = 0,
     ) -> List[Dict[str, Any]]:
@@ -432,6 +444,7 @@ class DecisionsMixin:
             pending_only=pending_only,
             tags=tags,
             include_overruled=include_overruled,
+            since=since,
             limit=limit,
             offset=offset,
         )
@@ -447,6 +460,7 @@ class DecisionsMixin:
         pending_only: bool = False,
         tags: Optional[Any] = None,
         include_overruled: bool = False,
+        since: Optional[str] = None,
         limit: int = 25,
         offset: int = 0,
     ) -> List[Dict[str, Any]]:
@@ -459,5 +473,6 @@ class DecisionsMixin:
             pending_only=pending_only,
             tags=tags,
             include_overruled=include_overruled,
+            since=since,
         )
         return aggregate_tag_counts(matched, limit, offset)

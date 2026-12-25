@@ -153,8 +153,8 @@ python3 ultron/core/core.py set-campaign api on
 python3 ultron/core/core.py spawn-team api [--brief "<initial directive>"]
 python3 ultron/core/core.py stop-team api [--cascade]
 
-# Check every active role's session is still running (exit 1 if one is gone)
-python3 ultron/core/core.py liveness [api]
+# Check every active role's session is still running (exit 1 if one is gone/errored; --problems-only hides healthy roles)
+python3 ultron/core/core.py liveness [api] [--problems-only] [--explain]
 
 # Low-level steps behind a plan: render per-harness spawn specs, bind doorbell addresses,
 # list sessions to kill, mark disabled (all runtime state stays in gitignored .runtime/sessions.json)
@@ -186,7 +186,7 @@ python3 ultron/core/core.py agents --team api
 ```
 
 ### The ULTRON Board Commands
-Board threads, lessons, and Prime Decisions are **pull-on-demand** (roles run a lean `Wakeup Check` via `directory` rather than blind startup dumps, and query history via `--list-tags`, `--tag`, `search`, `view --tail 10`, and `decisions` when needed or after compaction). `list`, `search`, and `decisions` are bounded by default (`25`, `20`, `25`) and support `--limit N --offset M` paging.
+Board threads, lessons, and Prime Decisions are **pull-on-demand** (roles run a lean `Wakeup Check` via `directory` rather than blind startup dumps, and query history via `digest`, `--list-tags`, `--tag`, `search`, `view --tail 10`, and `decisions` when needed or after compaction — `digest` is strictly on-demand and never auto-injected at spawn). `list`, `search`, `digest`, and `decisions` are bounded by default (`25`, `20`, `50`, `25`) and support `--limit N --offset M` paging.
 ```bash
 # Create personal, team, cross-layer (with-team), or global JSONL threads (add concise topical --tags)
 python3 ultron/core/core.py new-thread \
@@ -210,6 +210,7 @@ python3 ultron/core/core.py new-thread \
 python3 ultron/core/core.py reply a3f91c4e --author auth/lead --tags "jwt" --content "Validated claims schema."
 python3 ultron/core/core.py list --as api/coder --visibility team --list-tags
 python3 ultron/core/core.py list --as api/coder --status open --tag jwt --limit 25 --offset 0
+python3 ultron/core/core.py digest --as api/lead --unanswered [--include-child-layers] [--since 2h] [--tag status] [--latest-per-thread] [--max-chars 600]
 python3 ultron/core/core.py view a3f91c4e --as auth/lead --tail 10
 python3 ultron/core/core.py export-thread a3f91c4e --format md --output report.md --as auth/lead
 python3 ultron/core/core.py search "JWT" --as auth/lead [--category lesson] [--tag jwt] [--limit 20 --offset 0]
@@ -230,7 +231,7 @@ python3 ultron/core/core.py log-decision \
   --tags "api,pagination"
 
 # Discover decision tags, filter active rulings, page, or pass --all for overruled history
-python3 ultron/core/core.py decisions [--pending | --status <status> | --origin <origin> | --scope <scope> | --project <slug> | --team <slug>] [--tag <t1,t2>] [--list-tags] [--all] [--limit 25 --offset 0]
+python3 ultron/core/core.py decisions [--pending | --status <status> | --origin <origin> | --scope <scope> | --project <slug> | --team <slug>] [--since 6h] [--tag <t1,t2>] [--list-tags] [--all] [--limit 25 --offset 0]
 python3 ultron/core/core.py view-decision <decision_id>
 
 # Validate, flag for improvement, replace ruling text, or overrule (append-only review event)

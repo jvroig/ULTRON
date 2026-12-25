@@ -269,9 +269,21 @@ class OpenCodeAdapter(HarnessAdapter):
                 if isinstance(s, dict) and s.get("id"):
                     live_by_id[str(s["id"])] = s
 
+        queried_sids = {
+            str(entry.get("session_id") or entry.get("conversation_id") or "").strip()
+            for entry in agents.values()
+        }
+        queried_sids.discard("")
+
         # Best-effort per-directory status lookup (idle / busy / retry)
         status_by_id: Dict[str, str] = {}
-        dirs = sorted({str(live_by_id[sid].get("directory") or "") for sid in live_by_id if live_by_id[sid].get("directory")})
+        dirs = sorted(
+            {
+                str(live_by_id[sid].get("directory") or "")
+                for sid in queried_sids
+                if sid in live_by_id and live_by_id[sid].get("directory")
+            }
+        )
         for d in dirs:
             try:
                 _, st = self._request("GET", "/session/status", query={"directory": d}, timeout=10)

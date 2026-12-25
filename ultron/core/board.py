@@ -23,11 +23,34 @@ from .utils import (
     normalize_agent_id,
     normalize_tags_str,
     now_iso,
+    parse_iso_utc,
+    parse_since_cutoff,
     parse_tags,
     slice_page,
     tags_match,
     validate_slug,
 )
+
+
+def _canonical_post_tags(
+    raw_tags: Any, *, is_root: bool = False, thread_category: str = ""
+) -> List[str]:
+    """Normalize post tags, mapping legacy 'escalation' and root category='escalation' to 'escalate'."""
+    seen: Set[str] = set()
+    out: List[str] = []
+    for tok in parse_tags(raw_tags):
+        norm = "escalate" if tok == "escalation" else tok
+        if norm not in seen:
+            seen.add(norm)
+            out.append(norm)
+    if (
+        is_root
+        and (thread_category or "").strip().lower() == "escalation"
+        and "escalate" not in seen
+    ):
+        seen.add("escalate")
+        out.append("escalate")
+    return out
 
 
 class BoardMixin:
@@ -693,7 +716,7 @@ class BoardMixin:
                 raise ValueError(f"Invalid visibility '{visibility}'.")
         team_filter = validate_slug(team_slug, "team") if team_slug else None
         cat_filter = category.strip().lower() if category else None
-        req_tags = parse_tags(tags)
+        req_tags = _canonical_post_tags(tags)
 
         q_lower = clean_q.lower()
         tokens = [tok for tok in re.split(r"\s+", q_lower) if tok]
@@ -714,11 +737,15 @@ class BoardMixin:
                 continue
             if cat_filter and t["category"] != cat_filter:
                 continue
-            if req_tags and not tags_match(t.get("tags", ""), req_tags):
-                continue
 
             title_lower = t["title"].lower()
-            for p in t["posts"]:
+            for idx, p in enumerate(t["posts"]):
+                if req_tags:
+                    p_canon_tags = _canonical_post_tags(
+                        p["tags"], is_root=(idx == 0), thread_category=t["category"]
+                    )
+                    if not all(tag in p_canon_tags for tag in req_tags):
+                        continue
                 content_lower = p["content"].lower()
                 tags_lower = p["tags"].lower()
                 combined = f"{title_lower}\n{tags_lower}\n{content_lower}"
@@ -752,6 +779,231 @@ class BoardMixin:
         scored_hits.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
         hits = [item[3] for item in scored_hits]
         return slice_page(hits, limit, offset)
+
+    def digest_posts(
+        self,
+        *,
+        as_agent: Optional[str] = None,
+        show_all: bool = False,
+        visibility: Optional[str] = None,
+        team_slug: Optional[str] = None,
+        status: Optional[str] = None,
+        tags: Optional[Any] = None,
+        since: Optional[str] = None,
+        unanswered: bool = False,
+        include_child_layers: bool = False,
+        latest_per_thread: bool = False,
+        max_chars: int = 600,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> Dict[str, Any]:
+        """Return post-level digest items with optional fold-time unanswered routing."""
+        viewer_id, unrestricted = self._resolve_viewer(as_agent, show_all)
+        if offset < 0:
+            raise ValueError("--offset must be >= 0.")
+        if max_chars < 0:
+            raise ValueError("--max-chars must be >= 0.")
+
+        vis_filter: Optional[str] = None
+        if visibility is not None:
+            vis_filter = str(visibility).strip().lower()
+            if vis_filter not in VALID_VISIBILITIES:
+                raise ValueError(f"Invalid visibility '{visibility}'.")
+
+        team_filter = validate_slug(team_slug, "team") if team_slug else None
+
+        status_filters: Optional[Set[str]] = None
+        if status is not None:
+            tokens = [tok.strip().lower() for tok in str(status).split(",") if tok.strip()]
+            if not tokens:
+                raise ValueError(f"Invalid thread status '{status}'.")
+            invalid = [tok for tok in tokens if tok not in VALID_THREAD_STATUSES]
+            if invalid:
+                raise ValueError(
+                    f"Invalid thread status(es) {invalid}. Must be in {sorted(VALID_THREAD_STATUSES)}."
+                )
+            status_filters = set(tokens)
+
+        cutoff_dt = parse_since_cutoff(since) if since is not None else None
+        req_tags = _canonical_post_tags(tags)
+
+        if not self.threads_dir.is_dir() or not any(self.threads_dir.glob("*.jsonl")):
+            return {
+                "items": [],
+                "total": 0,
+                "limit": limit,
+                "offset": offset,
+                "unanswered": unanswered,
+            }
+
+        with self._lock(exclusive=False):
+            all_threads = self._load_all_threads_unlocked()
+            if unanswered:
+                teams_by_slug, agents_by_id, _ = self._scan_state_unlocked()
+            else:
+                teams_by_slug, agents_by_id = {}, {}
+
+        def _resolve_escalate_target(author_team: str) -> str:
+            if not author_team or author_team not in teams_by_slug:
+                return PRIME_ID
+            p_slug = teams_by_slug[author_team].get("parent_team")
+            if not p_slug:
+                return PRIME_ID
+            p_obj = teams_by_slug.get(p_slug)
+            p_lead = f"{p_slug}/lead"
+            p_lead_obj = agents_by_id.get(p_lead)
+            if (
+                p_obj
+                and p_obj.get("status") == "active"
+                and p_lead_obj
+                and p_lead_obj.get("status") == "active"
+            ):
+                return p_lead
+            return PRIME_ID
+
+        allowed_lead_teams: Optional[Set[str]] = None
+        if unanswered and include_child_layers and not unrestricted and viewer_id != PRIME_ID:
+            if viewer_id.endswith("/lead"):
+                v_team = viewer_id.split("/", 1)[0]
+                allowed_lead_teams = {v_team, *self._get_descendant_slugs(teams_by_slug, v_team)}
+
+        def _target_matches(target: str) -> bool:
+            if not include_child_layers:
+                return target == viewer_id
+            if unrestricted or viewer_id == PRIME_ID:
+                return True
+            if allowed_lead_teams is not None:
+                return "/" in target and target.split("/", 1)[0] in allowed_lead_teams
+            return target == viewer_id
+
+        matched_records: List[Tuple[Any, str, Dict[str, Any]]] = []
+        for t in all_threads:
+            if not self._can_access_thread(viewer_id, unrestricted, t):
+                continue
+            if vis_filter and t["visibility"] != vis_filter:
+                continue
+            if team_filter and team_filter not in {
+                (t["team_slug"] or "").lower(),
+                (t["with_team"] or "").lower(),
+            }:
+                continue
+            if status_filters is not None:
+                if t["status"] not in status_filters:
+                    continue
+            elif unanswered and t["status"] in {"resolved", "closed"}:
+                continue
+
+            if unanswered:
+                open_blockers: Dict[str, List[Tuple[int, Dict[str, Any], str, str]]] = {}
+                open_escalates: Dict[str, List[Tuple[int, Dict[str, Any], str, str, str]]] = {}
+                for idx, p in enumerate(t["posts"]):
+                    p_author = str(p["author"]).lower()
+                    p_tags = _canonical_post_tags(
+                        p["tags"], is_root=(idx == 0), thread_category=t["category"]
+                    )
+                    open_blockers.pop(p_author, None)
+                    if p_author == PRIME_ID:
+                        open_escalates.clear()
+                    else:
+                        open_escalates.pop(p_author, None)
+                        if p_author.endswith("/lead") and PRIME_ID in open_escalates:
+                            replier_team = p_author.split("/", 1)[0]
+                            remaining = [
+                                entry
+                                for entry in open_escalates[PRIME_ID]
+                                if (teams_by_slug.get(entry[4]) or {}).get("parent_team") != replier_team
+                            ]
+                            if remaining:
+                                open_escalates[PRIME_ID] = remaining
+                            else:
+                                open_escalates.pop(PRIME_ID, None)
+
+                    if "/" in p_author:
+                        author_team = p_author.split("/", 1)[0]
+                    elif p_author == PRIME_ID:
+                        author_team = ""
+                    else:
+                        author_team = (t.get("team_slug") or "").lower()
+
+                    if "blocker" in p_tags and author_team:
+                        b_target = f"{author_team}/lead"
+                        if p_author != b_target:
+                            open_blockers.setdefault(b_target, []).append(
+                                (idx, p, b_target, "blocker")
+                            )
+                    if "escalate" in p_tags:
+                        e_target = _resolve_escalate_target(author_team)
+                        if p_author != e_target:
+                            open_escalates.setdefault(e_target, []).append(
+                                (idx, p, e_target, "escalate", author_team)
+                            )
+
+                candidates: List[Tuple[int, Dict[str, Any], Optional[str], Optional[str]]] = []
+                for tgt, entries in open_blockers.items():
+                    if _target_matches(tgt):
+                        candidates.extend(entries)
+                for tgt, entries in open_escalates.items():
+                    if _target_matches(tgt):
+                        candidates.extend((idx, p, e_tgt, chan) for idx, p, e_tgt, chan, _ in entries)
+            else:
+                candidates = [(idx, p, None, None) for idx, p in enumerate(t["posts"])]
+
+            thread_matches: List[Tuple[Any, str, Dict[str, Any]]] = []
+            for idx, p, tgt, chan in candidates:
+                p_tags = _canonical_post_tags(
+                    p["tags"], is_root=(idx == 0), thread_category=t["category"]
+                )
+                if req_tags and not all(tag in p_tags for tag in req_tags):
+                    continue
+                p_dt = parse_iso_utc(p["created_at"])
+                if cutoff_dt is not None and p_dt < cutoff_dt:
+                    continue
+                item: Dict[str, Any] = {
+                    "author": p["author"],
+                    "content": p["content"],
+                    "created_at": p["created_at"],
+                    "owner_agent": t["owner_agent"],
+                    "post_id": p["id"],
+                    "tags": p["tags"],
+                    "team_slug": t["team_slug"],
+                    "thread_id": t["id"],
+                    "thread_status": t["status"],
+                    "thread_title": t["title"],
+                    "truncated": False,
+                    "visibility": t["visibility"],
+                    "with_team": t["with_team"],
+                }
+                if unanswered:
+                    item["unanswered_channel"] = chan
+                    item["unanswered_target"] = tgt
+                thread_matches.append((p_dt, p["id"], item))
+
+            if latest_per_thread and thread_matches:
+                latest = max(thread_matches, key=lambda m: (m[0], m[1]))
+                matched_records.append(latest)
+            else:
+                matched_records.extend(thread_matches)
+
+        matched_records.sort(key=lambda m: (m[0], m[1]), reverse=True)
+        items = [m[2] for m in matched_records]
+        page, total = slice_page(items, limit, offset)
+        for item in page:
+            full_content = str(item["content"])
+            if max_chars > 0 and len(full_content) > max_chars:
+                item["content"] = (
+                    full_content[: max_chars - 3].rstrip() + "..."
+                    if max_chars > 3
+                    else full_content[:max_chars]
+                )
+                item["truncated"] = True
+
+        return {
+            "items": page,
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+            "unanswered": unanswered,
+        }
 
     def search(
         self,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
 import os
 from pathlib import Path
@@ -116,25 +117,49 @@ class AntigravityAdapter(HarnessAdapter):
         env = {**os.environ, **self.live_daemon_env()}
         bin_path = self.agentapi_bin()
         results: Dict[str, Dict[str, str]] = {}
+        to_probe: List[Tuple[str, str]] = []
         for aid, entry in agents.items():
             cid = str(entry.get("conversation_id") or entry.get("session_id") or "").strip()
             if not cid:
                 results[aid] = {"state": "unknown", "detail": "no conversation id recorded"}
-                continue
-            res = subprocess.run(
-                [bin_path, "get-conversation-metadata", cid],
-                capture_output=True, text=True, timeout=30, env=env, stdin=subprocess.DEVNULL,
-            )
+            else:
+                to_probe.append((aid, cid))
+
+        def _probe_one(cid: str) -> Dict[str, str]:
+            try:
+                res = subprocess.run(
+                    [bin_path, "get-conversation-metadata", cid],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                )
+            except subprocess.TimeoutExpired:
+                return {"state": "errored", "detail": f"probe timed out for {cid} after 5s"}
+            except Exception as exc:
+                return {"state": "errored", "detail": f"probe error for {cid}: {exc}"}
             if res.returncode == 0:
                 try:
                     data = json.loads(res.stdout)
                     if data.get("response", {}).get("conversationMetadata"):
-                        results[aid] = {"state": "alive", "detail": "conversation active"}
-                        continue
+                        return {"state": "alive", "detail": "conversation active"}
                 except Exception:
                     pass
             detail = (res.stderr or res.stdout).strip() or f"exit {res.returncode}"
-            results[aid] = {"state": "gone", "detail": f"conversation {cid} not reachable ({detail[:120]})"}
+            return {"state": "gone", "detail": f"conversation {cid} not reachable ({detail[:120]})"}
+
+        if to_probe:
+            max_workers = min(16, max(1, len(to_probe)))
+            with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+                futures = {pool.submit(_probe_one, cid): aid for aid, cid in to_probe}
+                for fut in concurrent.futures.as_completed(futures):
+                    aid = futures[fut]
+                    try:
+                        results[aid] = fut.result()
+                    except Exception as exc:
+                        results[aid] = {"state": "errored", "detail": f"probe error: {exc}"}
+
         return {"harness": self.name, "agents": results, "next_steps": []}
 
     @staticmethod

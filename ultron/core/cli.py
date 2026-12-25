@@ -26,6 +26,7 @@ from .formatters import (
     format_agent_table,
     format_decision_list,
     format_decision_view,
+    format_digest_posts,
     format_org_tree,
     format_pagination_summary,
     format_project_info,
@@ -497,12 +498,24 @@ def main(argv: Optional[List[str]] = None) -> int:
                 return 1
 
         elif cmd == "liveness":
-            res = core.probe_liveness(team_slug=args.team, harness=args.harness, explain=args.explain)
+            res = core.probe_liveness(
+                team_slug=args.team,
+                harness=args.harness,
+                explain=args.explain,
+                problems_only=args.problems_only,
+            )
             if args.json:
                 print(json.dumps(res, indent=2, sort_keys=True))
             else:
                 if not res["agents"]:
-                    print("[ULTRON] No active roles.")
+                    if args.problems_only and res.get("summary", {}).get("total", 0) > 0:
+                        s = res["summary"]
+                        print(
+                            f"[ULTRON Liveness] All {s['alive']}/{s['total']} active role(s) "
+                            f"across {s['teams_total']} team(s) are alive (0 problems)."
+                        )
+                    else:
+                        print("[ULTRON] No active roles.")
                 for aid, r in sorted(res["agents"].items()):
                     camp = r.get("campaign", "off")
                     print(f"  {aid:<28} {r['state']:<8} campaign:{camp:<7} {r['detail']}")
@@ -669,6 +682,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                 print(f"  Campaign:         {res['campaign']}")
                 print(f"  Running:          {res['running']}")
                 print(f"  Harness:          {res['harness'] or '-'}")
+                if res.get("role") == "lead":
+                    print(f"  Active Child Teams: {res.get('active_child_teams', 0)}")
                 if res['superior']:
                     if res['superior_disabled']:
                         if res['fallback_to_prime']:
@@ -895,6 +910,27 @@ def main(argv: Optional[List[str]] = None) -> int:
                     )
                     print(f"  {snippet}\n")
 
+        elif cmd == "digest":
+            res = core.digest_posts(
+                as_agent=args.as_agent,
+                show_all=args.show_all,
+                visibility=args.visibility,
+                team_slug=args.team,
+                status=args.status,
+                tags=args.tags,
+                since=args.since,
+                unanswered=args.unanswered,
+                include_child_layers=args.include_child_layers,
+                latest_per_thread=args.latest_per_thread,
+                max_chars=args.max_chars,
+                limit=args.limit,
+                offset=args.offset,
+            )
+            if args.json:
+                print(json.dumps(res, indent=2, sort_keys=True))
+            else:
+                print(format_digest_posts(res))
+
         elif cmd in ("set-status", "status"):
             has_identity = bool(
                 args.as_agent or os.environ.get("ULTRON_AGENT_ID") or args.show_all
@@ -1083,6 +1119,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                     pending_only=args.pending,
                     tags=args.tags,
                     include_overruled=args.show_all,
+                    since=args.since,
                     limit=args.limit,
                     offset=args.offset,
                 )
@@ -1100,6 +1137,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                 pending_only=args.pending,
                 tags=args.tags,
                 include_overruled=args.show_all,
+                since=args.since,
                 limit=args.limit,
                 offset=args.offset,
             )

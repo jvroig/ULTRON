@@ -10,3 +10,7 @@ role_context.generated.md
 
 # Claude Code per-role settings, rendered by spawn-team
 ultron/hive/**/.claude/
+
+# Role private scratch workspaces (keep directory structure via .gitkeep)
+ultron/hive/**/roles/*/workspace/*
+!ultron/hive/**/roles/*/workspace/.gitkeep

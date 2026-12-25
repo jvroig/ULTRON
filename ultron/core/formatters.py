@@ -207,6 +207,46 @@ def format_scope_badge(t: Mapping[str, Any]) -> str:
     return "global"
 
 
+def format_digest_posts(result: Mapping[str, Any]) -> str:
+    """Format post-level digest results (with scope badge, optional channel/target, and truncation hints)."""
+    items = list(result.get("items") or [])
+    total = int(result.get("total", len(items)))
+    offset = int(result.get("offset", 0))
+    unanswered = bool(result.get("unanswered", False))
+
+    if not items:
+        if unanswered:
+            return "[ULTRON Digest] 0 unanswered post(s) matched."
+        if offset > 0 and total > 0:
+            return f"[ULTRON Digest] No matching posts at offset {offset} (total matching: {total})."
+        return "[ULTRON Digest] 0 post(s) matched."
+
+    summary = format_pagination_summary(len(items), total, offset)
+    header_label = "Unanswered Digest" if unanswered else "Digest"
+    lines = [f"[ULTRON {header_label}] ({summary}):\n"]
+    for item in items:
+        tags_part = f" [tags: {item['tags']}]" if item.get("tags") else ""
+        chan_part = ""
+        if item.get("unanswered_channel"):
+            chan_part = f" [{item['unanswered_channel']} -> {item.get('unanswered_target', '')}]"
+        created = str(item.get("created_at") or "")[:19]
+        lines.append(
+            f"[Post {item['post_id']} in Thread {item['thread_id']} "
+            f"({format_scope_badge(item)} | {item['thread_status']}) "
+            f"'{item['thread_title']}' by @{item['author']} ({created}){tags_part}{chan_part}]"
+        )
+        for content_line in str(item.get("content") or "").splitlines():
+            lines.append(f"  {content_line}")
+        if item.get("truncated"):
+            lines.append(
+                f"  [truncated post {item['post_id']} — inspect full: "
+                f"`python3 ultron/core/core.py view {item['thread_id']} --full` "
+                f"or `digest ... --max-chars 0`]"
+            )
+        lines.append("")
+    return "\n".join(lines).rstrip()
+
+
 def _slice_thread_posts(
     posts: Sequence[Mapping[str, Any]], tail: Optional[int]
 ) -> Tuple[List[Mapping[str, Any]], int]:

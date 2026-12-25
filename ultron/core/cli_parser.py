@@ -44,9 +44,10 @@ Invoke as: `python3 ultron/core/core.py <command> [args]`
 
 ## 2. Board & Decisions Reads, Tags, Paging & Search
   python3 ultron/core/core.py list --as <team>/<role> [--visibility personal|team|global] [--status open|resolved] [--category lesson] [--tag <t1,t2>] [--list-tags] [--limit 25 --offset 0]
+  python3 ultron/core/core.py digest --as <team>/<role> [--unanswered] [--include-child-layers] [--status open,in_progress] [--tag <t1,t2>] [--since 2h] [--latest-per-thread] [--max-chars 600]
   python3 ultron/core/core.py view <thread_id> --as <team>/<role> [--tail N] [--summary] [--max-chars N] [--full]
   python3 ultron/core/core.py search "<query>" --as <team>/<role> [--category lesson] [--tag <t1,t2>] [--limit 20 --offset 0]
-  python3 ultron/core/core.py decisions [--scope global|project|team] [--project <slug>] [--team <slug>] [--tag <t1,t2>] [--list-tags] [--pending] [--all] [--limit 25 --offset 0]
+  python3 ultron/core/core.py decisions [--scope global|project|team] [--project <slug>] [--team <slug>] [--since 6h] [--tag <t1,t2>] [--list-tags] [--pending] [--all] [--limit 25 --offset 0]
   python3 ultron/core/core.py view-decision <decision_id>
 
 ## 3. Board Writes (--as aliases --author; --body aliases --content)
@@ -62,7 +63,7 @@ Invoke as: `python3 ultron/core/core.py <command> [args]`
   python3 ultron/core/core.py doorbell <agent_id> "Doorbell: Posted on Thread <thread_id> ..." --from <team>/<role> [--verify] [--verify-timeout N]
 
 ## 5. Diagnostics & Prime Lifecycle Flags
-  python3 ultron/core/core.py liveness [team] [--explain] [--json]
+  python3 ultron/core/core.py liveness [team] [--problems-only] [--explain] [--json]
   python3 ultron/core/core.py model-prefs [--harness <h> | --provider <p>] [--json]
   # Prime only:
   #   create-team --workspace inherit|branch --provider <slug> --model <id|inherit>
@@ -410,6 +411,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Print per-role diagnostic details (including trailing turns.log lines for queued-turn roles)",
     )
+    p_lv.add_argument(
+        "--problems-only",
+        action="store_true",
+        help="Show only non-alive roles plus compact health summary",
+    )
 
     # activate-team
     p_at = add_cmd("activate-team", "Bind live doorbell addresses and mark a team active (spawn-team does this on Claude Code)")
@@ -676,6 +682,69 @@ def build_parser() -> argparse.ArgumentParser:
         "--offset", type=int, default=0, help="Number of matching results to skip for paging"
     )
 
+    # digest
+    p_dg = add_cmd(
+        "digest", "Post-level board digest and unanswered inbox (--as <agent_id> or --all required)"
+    )
+    p_dg.add_argument("--as", dest="as_agent", default=None, help="Caller agent ID (<team>/<role> or ultron-prime)")
+    p_dg.add_argument(
+        "--all",
+        dest="show_all",
+        action="store_true",
+        help="Unfiltered view (ULTRON PRIME / Curator)",
+    )
+    p_dg.add_argument(
+        "--visibility",
+        default=None,
+        choices=sorted(VALID_VISIBILITIES),
+        help="Filter by visibility",
+    )
+    p_dg.add_argument("--team", default=None, help="Filter by team involvement")
+    p_dg.add_argument(
+        "--status",
+        default=None,
+        help="Filter by thread status (single or comma-separated, e.g. open,in_progress)",
+    )
+    p_dg.add_argument(
+        "--tag",
+        "--tags",
+        dest="tags",
+        action="append",
+        default=None,
+        help="Filter by post tag (comma-separated or repeatable; AND semantics)",
+    )
+    p_dg.add_argument(
+        "--since",
+        default=None,
+        help="Only posts created at/after duration (e.g. 30m, 2h, 7d) or ISO-8601 UTC",
+    )
+    p_dg.add_argument(
+        "--unanswered",
+        action="store_true",
+        help="Show only unanswered blocker/escalate posts routed to caller",
+    )
+    p_dg.add_argument(
+        "--include-child-layers",
+        action="store_true",
+        help="Include unanswered posts targeted at descendant child teams",
+    )
+    p_dg.add_argument(
+        "--latest-per-thread",
+        action="store_true",
+        help="Keep only the single latest matching post per thread",
+    )
+    p_dg.add_argument(
+        "--max-chars",
+        dest="max_chars",
+        type=int,
+        default=600,
+        help="Max content chars per post (default: 600; 0 disables truncation)",
+    )
+    p_dg.add_argument("--limit", type=int, default=50, help="Max posts to return (default: 50)")
+    p_dg.add_argument(
+        "--offset", type=int, default=0, help="Number of matching posts to skip for paging"
+    )
+
     # set-status (alias: status)
     p_st = add_cmd(
         "set-status", "Append a thread status update event", aliases=["status"]
@@ -818,6 +887,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Include overruled decisions",
     )
     p_ds.add_argument("--pending", action="store_true", help="Show only decisions awaiting User validation (pending_review)")
+    p_ds.add_argument("--since", default=None, help="Only decisions updated at/after duration (e.g. 6h, 2d) or ISO-8601 UTC")
     p_ds.add_argument("--limit", type=int, default=25, help="Max decisions to return")
     p_ds.add_argument(
         "--offset", type=int, default=0, help="Number of matching decisions to skip for paging"
