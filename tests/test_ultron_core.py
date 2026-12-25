@@ -6048,7 +6048,7 @@ class DoorbellVerificationTestCase(unittest.TestCase):
 
         # 1. Backward-compatible campaign_cron_instruction(ctx=None) + dynamic role awareness
         self.assertIn("Do **not** arm a recurring cron", AntigravityAdapter().campaign_cron_instruction())
-        self.assertIn("Active Child Teams > 0", ClaudeCodeAdapter().campaign_cron_instruction({"role": {"role": "lead"}}))
+        self.assertIn("all assigned team threads are resolved and reported to your superior", ClaudeCodeAdapter().campaign_cron_instruction({"role": {"role": "lead"}}))
         self.assertIn("Do **not** arm a recurring cron", ClaudeCodeAdapter().campaign_cron_instruction({"role": {"role": "dev"}}))
         self.assertIn("monitored externally by ULTRON PRIME's Safety Cron", OpenCodeAdapter().campaign_cron_instruction({"role": {"role": "lead"}}))
 
@@ -6059,7 +6059,8 @@ class DoorbellVerificationTestCase(unittest.TestCase):
             specs = {s["role"]: s for s in self.core.render_spawn("custom-pod", harness=harness)}
             lead_rc = specs["lead"]["role_context"]
             dev_rc = specs["dev"]["role_context"]
-            self.assertIn("Active Child Teams > 0", lead_rc)
+            self.assertIn("team safety cron", lead_rc)
+            self.assertIn("all assigned team threads are resolved and reported to your superior", lead_rc)
             self.assertIn("Autonomous Authority (Lane A", lead_rc)
             self.assertIn("Escalate UP Only on the 6 Red Lines", lead_rc)
             self.assertIn("decisions --since 6h", lead_rc)

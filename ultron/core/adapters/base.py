@@ -92,9 +92,10 @@ class HarnessAdapter:
         r_slug = str((ctx or {}).get("role", {}).get("role", "")).strip().lower()
         if r_slug == "lead":
             return (
-                f'If `"campaign": "active"` AND `Active Child Teams > 0`, arm a `*/30 * * * *` supervisor cron '
-                f"(tool: `{self.cron_tool}`). On every tick, check `directory` first: if `Status: disabled`, "
-                f"`Campaign: off`, or `Active Child Teams: 0`, immediately cancel your cron and end your turn."
+                f'If `"campaign": "active"`, arm a `*/30 * * * *` team safety cron (tool: `{self.cron_tool}`) '
+                f"to catch stalled teammates or dropped doorbells. On every tick, check `directory` first: if "
+                f"`Status: disabled`, `Campaign: off`, or all assigned team threads are resolved and reported to "
+                f"your superior, immediately cancel your cron and end your turn."
             )
         return (
             "Do **not** arm a recurring cron (you are reactive to doorbells; your Lead and PRIME monitor liveness; "
