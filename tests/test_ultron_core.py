@@ -6043,6 +6043,50 @@ class DoorbellVerificationTestCase(unittest.TestCase):
         )
         self.assertEqual(cp_keep.returncode, 1, cp_keep.stdout)
 
+    def test_zero_cron_specialists_dynamic_lead_cron_and_ssot_blueprints(self) -> None:
+        from ultron.core.core import AntigravityAdapter, ClaudeCodeAdapter, OpenCodeAdapter
+
+        # 1. Backward-compatible campaign_cron_instruction(ctx=None) + dynamic role awareness
+        self.assertIn("Do **not** arm a recurring cron", AntigravityAdapter().campaign_cron_instruction())
+        self.assertIn("Active Child Teams > 0", ClaudeCodeAdapter().campaign_cron_instruction({"role": {"role": "lead"}}))
+        self.assertIn("Do **not** arm a recurring cron", ClaudeCodeAdapter().campaign_cron_instruction({"role": {"role": "dev"}}))
+        self.assertIn("monitored externally by ULTRON PRIME's Safety Cron", OpenCodeAdapter().campaign_cron_instruction({"role": {"role": "lead"}}))
+
+        # 2. Custom team renders routing_summary SSOT (Lane A, 6 Red Lines, Milestone Pulse, specialist blocker)
+        self.core.create_team(slug="custom-pod", name="Custom", mission="Verify SSOT")
+        self.core.add_role("custom-pod", role="dev", title="Dev", responsibilities="Build")
+        for harness in ("antigravity", "claude-code"):
+            specs = {s["role"]: s for s in self.core.render_spawn("custom-pod", harness=harness)}
+            lead_rc = specs["lead"]["role_context"]
+            dev_rc = specs["dev"]["role_context"]
+            self.assertIn("Active Child Teams > 0", lead_rc)
+            self.assertIn("Autonomous Authority (Lane A", lead_rc)
+            self.assertIn("Escalate UP Only on the 6 Red Lines", lead_rc)
+            self.assertIn("decisions --since 6h", lead_rc)
+            self.assertIn("Do **not** doorbell your superior for routine `status` posts", lead_rc)
+            self.assertIn("Do **not** arm a recurring cron", dev_rc)
+            self.assertIn('--tags "blocker"', dev_rc)
+            self.assertIn("never ask PRIME to proxy-execute team scripts", lead_rc)
+
+        # 3. 4 execution blueprints have Active Conductor Leads + non-waivable certification
+        for bp in ("coding-light", "ui-studio", "tech-docs", "thought-leadership"):
+            slug = f"bp-{bp}"
+            self.core.create_team(slug=slug, blueprint=bp, mission=f"Test {bp}")
+            lead_spec = self.core.render_spawn(slug, role="lead", harness="antigravity")[0]
+            self.assertIn("Active Conductor Supervision", lead_spec["role_context"])
+            self.assertIn("non-waivable", lead_spec["role_context"])
+            self.assertIn("Early Direction Check", lead_spec["role_context"])
+            self.assertIn("Immediate `blocker` Sweep", lead_spec["role_context"])
+            self.assertIn("Milestone `status` Pulse", lead_spec["role_context"])
+
+        # 4. 5 blueprints have lateral External Boundary parity
+        for bp in ("coding-light", "tech-docs", "thought-leadership", "brainstorm", "brainstorm-deep"):
+            slug = f"bp-{bp}" if bp in ("coding-light", "tech-docs", "thought-leadership") else f"lat-{bp}"
+            if not self.core.get_team(slug):
+                self.core.create_team(slug=slug, blueprint=bp, mission=f"Test {bp}")
+            team_agents = (self.root / "ultron" / "hive" / slug / "AGENTS.md").read_text(encoding="utf-8")
+            self.assertIn("may doorbell external teams (parent/child or lateral", team_agents)
+
 
 if __name__ == "__main__":
     unittest.main()

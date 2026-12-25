@@ -16,9 +16,12 @@
      - Authoritative codebase files that serve as the ground truth.
      - Required sections, diagrams, and tone/audience expectations.
    - Doorbell `{{TEAM_SLUG}}/writer` and `{{TEAM_SLUG}}/visualizer` to begin Phase 2.
-2. **Let Peers Iterate Directly (Do Not Bottleneck Phases 2–3):**
-   - Allow `writer`, `visualizer`, and `auditor` to coordinate directly on the team thread and execute direct audit bounce-back loops (`writer`/`visualizer` $\leftrightarrow$ `auditor`) without requiring your relay on every turn.
-   - Step in only if a teammate escalates a scope question or blocker.
+2. **Active Conductor Supervision (Phases 2–3 — 3-Beat Cadence):**
+   - Allow `writer`, `visualizer`, and `auditor` to coordinate directly peer-to-peer (`writer`/`visualizer` $\leftrightarrow$ `auditor`) without relaying routine handoffs; **independent `auditor` certification is non-waivable**.
+   - Actively conduct velocity & alignment with 3 beats:
+     1. **Early Direction Check:** Perform one non-blocking 1-artifact check on initial outline/diagram alignment without gating peer handoffs.
+     2. **Immediate `blocker` Sweep:** Run `digest --as {{AGENT_ID}} --unanswered` and resolve `--tags "blocker"` posts promptly; escalate UP (`--tags "escalate"`) only on the 6 Red Lines (Lane B).
+     3. **Milestone `status` Pulse (Doorbell Silence):** At milestones or blockers, post a `<=10`-line `--tags "status"` update (`Done / Now / Decisions / Risks / Needed: none|<item>`) — do **not** doorbell your superior on routine `status` posts.
 3. **Phase 4 Final Sign-Off & External Bridge:**
    - When `{{TEAM_SLUG}}/auditor` doorbells you with **DOCUMENTATION AUDIT CERTIFIED (APPROVED)**, perform a final executive check of the deliverables (verifying zero leftover scratch files in the project tree).
    - Mark the internal task thread `resolved` and doorbell your superior (`directory {{AGENT_ID}}`).

@@ -81,14 +81,24 @@ class HarnessAdapter:
 
     cron_tool: str = ""
 
-    def campaign_cron_instruction(self) -> str:
+    def campaign_cron_instruction(self, ctx: Optional[Mapping[str, Any]] = None) -> str:
         """Render the Wakeup Check campaign heartbeat instruction for this harness."""
-        if self.cron_tool:
-            return f'If `"campaign": "active"`, arm your safety cron now (tool: `{self.cron_tool}`).'
+        if not self.cron_tool:
+            return (
+                'If `"campaign": "active"`, this harness has no in-session cron tool — '
+                "your liveness is monitored externally by ULTRON PRIME's Safety Cron; "
+                "end your turn cleanly without polling when done."
+            )
+        r_slug = str((ctx or {}).get("role", {}).get("role", "")).strip().lower()
+        if r_slug == "lead":
+            return (
+                f'If `"campaign": "active"` AND `Active Child Teams > 0`, arm a `*/30 * * * *` supervisor cron '
+                f"(tool: `{self.cron_tool}`). On every tick, check `directory` first: if `Status: disabled`, "
+                f"`Campaign: off`, or `Active Child Teams: 0`, immediately cancel your cron and end your turn."
+            )
         return (
-            'If `"campaign": "active"`, this harness has no in-session cron tool — '
-            "your liveness is monitored externally by ULTRON PRIME's Safety Cron; "
-            "end your turn cleanly without polling when done."
+            "Do **not** arm a recurring cron (you are reactive to doorbells; your Lead and PRIME monitor liveness; "
+            "if any prior cron fires, cancel it immediately)."
         )
 
     def doorbell_call(self) -> str:
@@ -142,7 +152,7 @@ class HarnessAdapter:
                 "DOORBELL_RESOLVE_CMD": self.doorbell_resolve_cmd(core),
                 "DOORBELL_CALL": self.doorbell_call_for(core, ctx),
                 "TOOL_DOORBELL": self.tools["doorbell"],
-                "CAMPAIGN_CRON_INSTRUCTION": self.campaign_cron_instruction(),
+                "CAMPAIGN_CRON_INSTRUCTION": self.campaign_cron_instruction(ctx),
                 "PROJECT_CONTEXT_BLOCK": ctx.get("project_context_block", ""),
                 "CHARTERS_BLOCK": self.charters_block(ctx),
             },

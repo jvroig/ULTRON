@@ -105,17 +105,19 @@ class LifecycleMixin:
             if r_slug == "lead":
                 routing_summary = (
                     f"- **Role Type:** Team Leader (`{aid}`)\n"
-                    f"- **Report & Escalate UP to your superior:** query `directory {aid}`, or escalate to `{PRIME_ID}` if disabled.\n"
-                    f"- **Orchestrate Within Your Team:** discover active teammates with `directory --team {clean_team}`.\n"
-                    f"- **Cross-Team & Hierarchy Routing:** Doorbell any other team's lead directly. Reach another team's specialists through their lead. Find owners with `directory --owns <text>`. Query `directory` each time you route; never rely on an earlier answer.\n"
-                    f"- **Cross-Team Board Rule:** Use `--visibility team --team {clean_team} --with-team <other-team>` for parent/child handoffs.\n"
-                    f"- **Context Curation:** When scoping a new mission thread for your team (or delegating to a child Lead), pass down applicable constraints/IDs from your superior and do a quick targeted check (`decisions --project <slug> --list-tags`, `decisions --scope global --list-tags`, `list --as {aid} --visibility team --list-tags`, or `search`) for the mission topic — include only the relevant constraints or IDs in the task brief (orient, do not dump)."
+                    f"- **Report & Escalate UP:** query `directory {aid}` for your superior (falls back to `{PRIME_ID}` if disabled).\n"
+                    f"- **Orchestrate Within Team:** discover teammates with `directory --team {clean_team}`.\n"
+                    f"- **Cross-Team Routing:** Doorbell other leads directly (reach their specialists via their lead; `directory --owns <text>`). Re-query `directory` each time. Use `--visibility team --team {clean_team} --with-team <other-team>` for parent/child or lateral service/audit handoffs.\n"
+                    f"- **Context Curation:** When scoping a task thread or delegating to a child Lead, orient (do not dump) by passing relevant decision/thread IDs (`decisions --project <slug> --list-tags`, `decisions --scope global --list-tags`, `list --as {aid} --visibility team --list-tags`, `search`).\n"
+                    f"- **Autonomous Authority (Lane A — Announce & Go On):** Decide all intra-team work (design, order, tradeoffs, tests, killing/pivoting a missed `v1 -> v2` with a fresh pre-run bar), announce on the team thread, and keep moving — silence means proceed. Never waive independent QA/Audit/Critic certification.\n"
+                    f"- **Escalate UP Only on the 6 Red Lines (Lane B):** Post `--tags \"escalate\"` and doorbell your superior **only** for: (1) User input/approval or external publishing/paid spend, (2) spawning/stopping/re-orging teams, (3) mission scope or Dispatch Resource/Quota Envelope breach, (4) unresolved cross-team conflict, (5) retroactively lowering acceptance bars after results are known, or (6) unrecoverable tool/auth/permission deadlock (for parser/heredoc false alarms, write scripts to `workspace/` first; never ask PRIME to proxy-execute team scripts).\n"
+                    f"- **Milestone Pulse & Decision Pull (Doorbell Silence):** At milestones or blockers, run `decisions --since 6h` and post a `<=10`-line `--tags \"status\"` update (`Done / Now / Decisions / Risks / Needed: none|<item>`). Do **not** doorbell your superior for routine `status` posts — doorbell only for final delivery, blockers, or Lane B Red Lines."
                 )
             else:
                 routing_summary = (
                     f"- **Role Type:** Specialist (`{aid}`)\n"
-                    f"- **Collaborate Directly Within Your Team:** discover active teammates with `directory --team {clean_team}` (post on `--visibility team --team {clean_team}` and doorbell the next peer in your workflow directly).\n"
-                    f"- **Escalate Blockers & Route External Comms Through Team Lead:** `{clean_team}/lead` (posting a global lesson on the ULTRON board is allowed and does not count as cross-team messaging).\n"
+                    f"- **Collaborate Directly Within Your Team:** discover teammates with `directory --team {clean_team}` (post on `--visibility team --team {clean_team}` and doorbell peers directly).\n"
+                    f"- **Internal Blockers & External Comms:** Route blockers and all external comms through `{clean_team}/lead`. Never pause waiting for User input or silently stall on a refused command — post the exact command/question with `--tags \"blocker\"` (reserve `--tags \"escalate\"` for Leads), doorbell `{clean_team}/lead`, and continue unblocked work. *(Posting a global lesson on the ULTRON board is allowed.)*\n"
                     f"- **Strict External Boundary:** Never doorbell external teams or `{PRIME_ID}` directly."
                 )
 

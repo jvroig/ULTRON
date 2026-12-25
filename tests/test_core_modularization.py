@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -280,3 +281,49 @@ class CoreModularizationTestCase(unittest.TestCase):
         self.assertTrue(lines[0].startswith("#!/usr/bin/env python3"))
         self.assertLessEqual(len(lines), 250)
         self.assertTrue(os.access(CORE_ENTRY, os.X_OK), "ultron/core/core.py must be executable")
+
+    def test_lifecycle_does_not_import_board(self) -> None:
+        tree = ast.parse((CORE_DIR / "lifecycle.py").read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    self.assertNotIn("board", alias.name.split("."))
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                self.assertNotIn("board", node.module.split("."))
+
+    def test_prompt_charter_byte_budgets(self) -> None:
+        # Strict net-negative byte ceilings relative to pre-refactor golden baselines
+        # (Leads <= baseline - 400 B, Specialists <= baseline - 1500 B).
+        max_golden_bytes = {
+            ("antigravity", "api/lead"): 11154 - 400,
+            ("antigravity", "api/coder"): 10244 - 1500,
+            ("antigravity", "api/reviewer"): 10550 - 1500,
+            ("antigravity", "auth/lead"): 13399 - 400,
+            ("antigravity", "auth/dev"): 12446 - 1500,
+            ("claude-code", "api/lead"): 8278 - 400,
+            ("claude-code", "api/coder"): 7724 - 1500,
+            ("claude-code", "api/reviewer"): 8008 - 1500,
+            ("claude-code", "auth/lead"): 8886 - 400,
+            ("claude-code", "auth/dev"): 8286 - 1500,
+            ("opencode", "api/lead"): 11389 - 400,
+            ("opencode", "api/coder"): 10480 - 1500,
+            ("opencode", "api/reviewer"): 10781 - 1500,
+            ("opencode", "auth/lead"): 13489 - 400,
+            ("opencode", "auth/dev"): 12534 - 1500,
+        }
+        golden_dir = REPO_ROOT / "tests" / "golden"
+        seen: set[tuple[str, str]] = set()
+        for harness in ("antigravity", "claude-code", "opencode"):
+            specs = json.loads((golden_dir / f"render_spawn_{harness}.json").read_text(encoding="utf-8"))
+            for sp in specs:
+                key = (harness, sp["agent_id"])
+                seen.add(key)
+                actual = len(sp["role_context"].encode("utf-8"))
+                self.assertLessEqual(
+                    actual,
+                    max_golden_bytes[key],
+                    f"{key} role_context byte budget exceeded: {actual} > {max_golden_bytes[key]}",
+                )
+        self.assertEqual(seen, set(max_golden_bytes.keys()))
+        prime_bytes = (CORE_DIR / "ULTRON_PRIME.md").stat().st_size
+        self.assertLessEqual(prime_bytes, 26000, f"ULTRON_PRIME.md exceeded 26000 B: {prime_bytes}")

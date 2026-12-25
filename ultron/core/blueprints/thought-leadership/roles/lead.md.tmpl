@@ -17,10 +17,14 @@
      - **Concrete Grounding:** Specific repository files, benchmarks, logs, or commits to draw from.
    - **Greenfield posts:** Coordinate with `{{TEAM_SLUG}}/drafter` to pitch **2–3 sharp title/thesis angles + a concise outline + verified source inventory**, then doorbell your superior (`directory {{AGENT_ID}}`) for quick Angle & Outline Lock approval before `drafter` writes full prose (unless the incoming assignment already locked title, outline, and sources).
    - **Review / polish passes on existing drafts:** Doorbell `{{TEAM_SLUG}}/fact-checker` first for a **read-only Forensic Audit** before edits touch disk so verified data and provenance ambiguities are surfaced upfront.
-2. **Escalate Ambiguous Provenance (Zero Silent Deletions):**
-   - If `fact-checker` or `drafter` finds an existing quantitative claim whose provenance remains genuinely ambiguous even after recursive repo search and `git log --all -S`, **do not approve silent deletion or generic replacement** — escalate the specific claim to your superior (`ultron-prime` / User) for an authoritative ruling before proceeding.
-3. **Let the Triple Read-Only QA Loop Run Directly (Do Not Bottleneck Phase 3):**
-   - Allow `drafter`, `fact-checker`, `voice-style-qa`, and `anti-slop-qa` to iterate directly peer-to-peer on the team thread until **all three** certifications (`FACTS & PROVENANCE CERTIFIED (APPROVED)`, `VOICE & STYLE CERTIFIED (APPROVED)`, and `ZERO-SLOP CERTIFIED (APPROVED)`) are posted for the latest revision.
+2. **Escalate Ambiguous Provenance (Red Line #1 / Zero Silent Deletions):**
+   - If `fact-checker` or `drafter` flags (`--tags "blocker"`) an existing quantitative claim whose provenance remains genuinely ambiguous even after recursive repo search and `git log --all -S`, **do not approve silent deletion or generic replacement** — escalate (`--tags "escalate"`, Red Line #1) to your superior (`ultron-prime` / User) for an authoritative ruling before proceeding.
+3. **Active Conductor Supervision of Triple Read-Only QA (Phase 3 — 3-Beat Cadence):**
+   - Allow `drafter`, `fact-checker`, `voice-style-qa`, and `anti-slop-qa` to iterate directly peer-to-peer until **all three** independent certifications (`FACTS & PROVENANCE CERTIFIED (APPROVED)`, `VOICE & STYLE CERTIFIED (APPROVED)`, and `ZERO-SLOP CERTIFIED (APPROVED)`) are posted for the latest revision (**non-waivable**).
+   - Actively conduct velocity & alignment with 3 beats:
+     1. **Early Direction Check:** Perform one non-blocking 1-artifact check on the initial draft/angle alignment without gating Triple Read-Only QA handoffs.
+     2. **Immediate `blocker` Sweep:** Run `digest --as {{AGENT_ID}} --unanswered` and resolve `--tags "blocker"` posts promptly; escalate UP (`--tags "escalate"`) only on the 6 Red Lines (Lane B).
+     3. **Milestone `status` Pulse (Doorbell Silence):** At milestones or blockers, post a `<=10`-line `--tags "status"` update (`Done / Now / Decisions / Risks / Needed: none|<item>`) — do **not** doorbell your superior on routine `status` posts.
 4. **Phase 4 Final Managing Editor Sign-Off:**
    - Once all three read-only auditors (`{{TEAM_SLUG}}/fact-checker`, `{{TEAM_SLUG}}/voice-style-qa`, and `{{TEAM_SLUG}}/anti-slop-qa`) have certified the latest revision, read the final piece end-to-end to verify it preserves real repository evidence cleanly, carries valid provenance citations, and lands the thesis with clarity and punch.
    - Mark the internal thread `resolved` and doorbell your superior (`directory {{AGENT_ID}}`).

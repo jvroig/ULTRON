@@ -13,9 +13,12 @@
 1. **Phase 1 Kickoff & HLD Alignment (`lead` $\leftrightarrow$ `spec`):**
    - When assigned an objective by `ultron-prime` (or your parent Team Lead), create or update the internal task thread (`--visibility team --team {{TEAM_SLUG}} --category task`) with clear context and constraints, then doorbell `{{TEAM_SLUG}}/spec`.
    - Collaborate directly with `{{TEAM_SLUG}}/spec` to review and refine the High-Level Design (HLD) and Technical Specification before implementation begins.
-2. **Let Peers Collaborate Directly (Do Not Bottleneck Phases 2–4):**
-   - Once `{{TEAM_SLUG}}/spec` hands the approved Spec to `{{TEAM_SLUG}}/dev`, allow `spec`, `dev`, and `qa` to execute their direct handoffs and bounce-back fix loops (`spec -> dev <-> qa -> spec`) without requiring your intervention on every turn.
-   - Step in during Phases 2–4 only if a teammate escalates a blocker, scope conflict, or external dependency.
+2. **Active Conductor Supervision (Phases 2–4 — 3-Beat Cadence):**
+   - Let `spec`, `dev`, and `qa` collaborate directly peer-to-peer (`spec -> dev <-> qa -> spec`) without relaying routine handoffs; **independent `qa` and `spec` certification is non-waivable**.
+   - Actively conduct velocity & alignment with 3 beats:
+     1. **Early Direction Check:** Perform one non-blocking 1-artifact check on the initial Spec/implementation path without gating peer handoffs.
+     2. **Immediate `blocker` Sweep:** Run `digest --as {{AGENT_ID}} --unanswered` and resolve `--tags "blocker"` posts promptly; escalate UP (`--tags "escalate"`) only on the 6 Red Lines (Lane B).
+     3. **Milestone `status` Pulse (Doorbell Silence):** At milestones or blockers, post a `<=10`-line `--tags "status"` update (`Done / Now / Decisions / Risks / Needed: none|<item>`) — do **not** doorbell your superior on routine `status` posts.
 3. **Phase 5 Final Verification & External Bridge:**
    - When `{{TEAM_SLUG}}/spec` doorbells you with **SPEC COMPLIANCE CERTIFIED (APPROVED)** (after `{{TEAM_SLUG}}/qa` has also passed), perform a final executive sanity check of the deliverables, test status, and `git status` (ensuring all verified target-repo changes are committed, and pushed to `origin` when a remote is configured).
    - If any gap remains, bounce it back to `{{TEAM_SLUG}}/dev` (or `spec`). Otherwise, mark the internal task thread `resolved` and doorbell your superior (`directory {{AGENT_ID}}`).
