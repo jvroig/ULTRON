@@ -94,9 +94,9 @@ class HarnessAdapter:
             return (
                 f'If `"campaign": "active"`, arm a `*/30 * * * *` team safety cron (tool: `{self.cron_tool}`) '
                 f"to catch stalled teammates or dropped doorbells (re-arm if a new task arrives while "
-                f"`Campaign: active`). On every tick, check `directory` first: if `Status: disabled`, "
-                f"`Campaign: off`, or all assigned team threads are resolved and reported to your superior, "
-                f"immediately cancel your cron and end your turn."
+                f"`Campaign: active`). Cancel your cron immediately when reporting final completion to your "
+                f"superior; on every tick, check `directory` first and cancel immediately if `Status: disabled`, "
+                f"`Campaign: off`, or all assigned team threads are resolved."
             )
         return (
             "Do **not** arm a recurring cron (you are reactive to doorbells; your Lead and PRIME monitor liveness; "

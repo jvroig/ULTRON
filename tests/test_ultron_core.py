@@ -6048,7 +6048,7 @@ class DoorbellVerificationTestCase(unittest.TestCase):
 
         # 1. Backward-compatible campaign_cron_instruction(ctx=None) + dynamic role awareness
         self.assertIn("Do **not** arm a recurring cron", AntigravityAdapter().campaign_cron_instruction())
-        self.assertIn("all assigned team threads are resolved and reported to your superior", ClaudeCodeAdapter().campaign_cron_instruction({"role": {"role": "lead"}}))
+        self.assertIn("Cancel your cron immediately when reporting final completion to your superior", ClaudeCodeAdapter().campaign_cron_instruction({"role": {"role": "lead"}}))
         self.assertIn("Do **not** arm a recurring cron", ClaudeCodeAdapter().campaign_cron_instruction({"role": {"role": "dev"}}))
         self.assertIn("monitored externally by ULTRON PRIME's Safety Cron", OpenCodeAdapter().campaign_cron_instruction({"role": {"role": "lead"}}))
 
@@ -6061,7 +6061,7 @@ class DoorbellVerificationTestCase(unittest.TestCase):
             dev_rc = specs["dev"]["role_context"]
             self.assertIn("team safety cron", lead_rc)
             self.assertIn("re-arm if a new task arrives", lead_rc)
-            self.assertIn("all assigned team threads are resolved and reported to your superior", lead_rc)
+            self.assertIn("Cancel your cron immediately when reporting final completion to your superior", lead_rc)
             self.assertIn("Autonomous Authority (Lane A", lead_rc)
             self.assertIn("Escalate UP Only on the 6 Red Lines", lead_rc)
             self.assertIn("decisions --since 6h", lead_rc)
