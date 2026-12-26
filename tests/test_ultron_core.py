@@ -6060,6 +6060,7 @@ class DoorbellVerificationTestCase(unittest.TestCase):
             lead_rc = specs["lead"]["role_context"]
             dev_rc = specs["dev"]["role_context"]
             self.assertIn("team safety cron", lead_rc)
+            self.assertIn("re-arm if a new task arrives", lead_rc)
             self.assertIn("all assigned team threads are resolved and reported to your superior", lead_rc)
             self.assertIn("Autonomous Authority (Lane A", lead_rc)
             self.assertIn("Escalate UP Only on the 6 Red Lines", lead_rc)

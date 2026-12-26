@@ -488,6 +488,16 @@ def main(argv: Optional[List[str]] = None) -> int:
                         f"Commit/clean it manually or re-run stop-team --force-worktree."
                     )
                 print("[ULTRON] Reminder: Commit & push ultron/hive/ and ultron/core/threads/ to origin (and cancel your Safety Cron if no active teams remain).")
+                active_campaigns = [
+                    slug
+                    for slug in (res.get("teams_affected") or [])
+                    if (core.get_team(slug) or {}).get("campaign") == "active"
+                ]
+                if active_campaigns:
+                    print(
+                        f"[ULTRON] Note: campaign is still 'active' on {active_campaigns} "
+                        f"(preserved for crash-respawn; run 'set-campaign <team> off' if standing down permanently)."
+                    )
                 for aid, err in sorted(res["stop_failures"].items()):
                     print(f"[ULTRON] Stop failed for {aid}: {err}", file=sys.stderr)
                 for aid in res["missing_session_ids"]:
@@ -597,6 +607,16 @@ def main(argv: Optional[List[str]] = None) -> int:
                     f"(cleared {len(res['conversation_ids_to_kill'])} live binding(s); Hive files & JSONL threads preserved)."
                 )
                 print("[ULTRON] Reminder: Commit & push ultron/hive/ and ultron/core/threads/ to origin (and cancel your Safety Cron if no active teams remain).")
+                active_campaigns = [
+                    slug
+                    for slug in (res.get("teams_affected") or [])
+                    if (core.get_team(slug) or {}).get("campaign") == "active"
+                ]
+                if active_campaigns:
+                    print(
+                        f"[ULTRON] Note: campaign is still 'active' on {active_campaigns} "
+                        f"(preserved for crash-respawn; run 'set-campaign <team> off' if standing down permanently)."
+                    )
 
         elif cmd == "disable-agent":
             res = core.disable_agent(args.agent_id)
