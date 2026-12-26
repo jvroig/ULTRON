@@ -1,0 +1,45 @@
+{
+  "description": "4-agent horizontal shared-service code audit team (Audit Intake Lead + read-only Security, Performance/Reliability, and Architecture Auditors) serving multiple vertical delivery teams laterally via --with-team review tickets with severity-tiered [P0]/[P1]/[P2] PASS/HOLD verdicts.",
+  "name": "Shared Code Audit Team",
+  "roles": [
+    {
+      "mcp_tools": true,
+      "recommended_tier": "medium",
+      "responsibilities": "Triage incoming --with-team audit requests from vertical teams (or ultron-prime), lock target repo/worktree path and verified commit SHA, dispatch all 3 read-only auditors in parallel on a dedicated internal working thread, deduplicate findings, and deliver a unified PASS / PASS_WITH_P2 / HOLD verdict back to the requesting Team Lead.",
+      "role": "lead",
+      "template": "roles/lead.md.tmpl",
+      "title": "Audit Intake & Triage Lead",
+      "write_tools": false
+    },
+    {
+      "mcp_tools": true,
+      "recommended_tier": "large",
+      "responsibilities": "Perform skeptical read-only security and trust-boundary static audits (auth/authz, injection, secret exposure, path traversal, sandboxing, privilege escalation, and untrusted input validation) with exact file:line citations and concrete exploit/failure paths.",
+      "role": "security-auditor",
+      "template": "roles/security-auditor.md.tmpl",
+      "title": "Security & Trust-Boundary Auditor",
+      "write_tools": false
+    },
+    {
+      "mcp_tools": true,
+      "recommended_tier": "medium",
+      "responsibilities": "Perform skeptical read-only performance, concurrency, and reliability static audits (race conditions, resource/FD/listener leaks, unbounded memory or loops, missing timeouts, crash/rollback safety, and fail-loud error handling).",
+      "role": "perf-reliability-auditor",
+      "template": "roles/perf-reliability-auditor.md.tmpl",
+      "title": "Performance & Reliability Auditor",
+      "write_tools": false
+    },
+    {
+      "mcp_tools": true,
+      "recommended_tier": "medium",
+      "responsibilities": "Perform skeptical read-only architecture and maintainability static audits (spec/contract compliance, module boundaries, state lifecycles across cycles, zero silent fake fallbacks, and substantive test-suite depth).",
+      "role": "arch-auditor",
+      "template": "roles/arch-auditor.md.tmpl",
+      "title": "Architecture & Maintainability Auditor",
+      "write_tools": false
+    }
+  ],
+  "slug": "shared-code-audit",
+  "when_to_use": "Best run as a standing (--lifespan permanent, --workspace inherit) horizontal shared-service team serving multiple vertical delivery pods (e.g., coding-light teams across projects or feature tracks) via lateral --with-team threads. Teams do not need to be self-contained silos: use shared-code-audit when you want independent, zero-author-bias security, reliability, and architectural review amortized across your whole portfolio without duplicating specialist auditors inside every project team.",
+  "workflow_summary": "1. Requesting Team Lead opens --with-team review ticket (repo/worktree path, branch/SHA, scope) & doorbells Lead -> 2. Lead verifies target path/SHA, sets status in_progress, opens a dedicated internal working thread [<requester>/<tid>], & dispatches Security, Perf/Reliability, and Architecture Auditors in parallel -> 3. All 3 read-only auditors post independent evidence-backed [P0]/[P1]/[P2] static findings & doorbell Lead -> 4. Lead deduplicates findings, posts PASS / PASS_WITH_P2 / HOLD verdict on the --with-team thread (marking resolved on PASS/PASS_WITH_P2), and doorbells the requesting Team Lead."
+}

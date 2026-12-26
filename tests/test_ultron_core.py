@@ -899,6 +899,70 @@ class UltronCoreTestCase(unittest.TestCase):
             self.assertEqual(agy_specs[r_slug]["antigravity_model"], "")
             self.assertEqual(cc_specs[r_slug]["claude_model"], "")
 
+    def test_shared_service_blueprints_render_read_only_and_roundtrip_save(self) -> None:
+        bp_slugs = {b["slug"] for b in self.core.list_blueprints()}
+        expected_rosters = {
+            "shared-code-audit": [
+                "lead",
+                "security-auditor",
+                "perf-reliability-auditor",
+                "arch-auditor",
+            ],
+            "shared-qa": [
+                "lead",
+                "integration-qa",
+                "regression-qa",
+                "env-packaging-qa",
+            ],
+        }
+        for bp_slug, expected_roles in expected_rosters.items():
+            self.assertIn(bp_slug, bp_slugs)
+            bp_info = self.core.get_blueprint(bp_slug)
+            self.assertEqual(bp_info["role_names"], expected_roles)
+            for role in bp_info["roles"]:
+                self.assertIn(role["recommended_tier"], ("small", "medium", "large"))
+                self.assertFalse(role["write_tools"], msg=f"{bp_slug}/{role['role']} must be read-only")
+
+            t_slug = f"{bp_slug}-inst"
+            ext_path = "~/Dev/sample_shared_target"
+            team = self.core.create_team(
+                slug=t_slug,
+                blueprint=bp_slug,
+                lifespan="permanent",
+                mission=f"Standing {bp_slug} service",
+                target_repo=ext_path,
+            )
+            self.assertEqual(team["blueprint"], bp_slug)
+            self.assertEqual(team["lifespan"], "permanent")
+
+            for h_name in ("antigravity", "claude-code", "codex"):
+                specs = {s["role"]: s for s in self.core.render_spawn(t_slug, harness=h_name)}
+                self.assertEqual(set(specs.keys()), set(expected_roles))
+                for r_slug in expected_roles:
+                    sp = specs[r_slug]
+                    self.assertTrue(sp["read_only_mode"], msg=f"{bp_slug}/{r_slug} on {h_name} must be read-only")
+                    ctx = sp["role_context"]
+                    self.assertNotIn("{{", ctx, msg=f"Unrendered placeholder in {bp_slug}/{r_slug} ({h_name})")
+                    self.assertIn("[READ-ONLY ROLE MODE]", ctx)
+                    self.assertIn(f"{t_slug}/{r_slug}", ctx)
+                    if h_name == "antigravity":
+                        if r_slug == "lead":
+                            self.assertIn("*/30 * * * *", ctx)
+                        else:
+                            self.assertIn("Do **not** arm a recurring cron", ctx)
+
+            # Verify save_blueprint() round-trip re-parameterizes Target Project Repository cleanly
+            saved_slug = f"{bp_slug}-saved"
+            saved = self.core.save_blueprint(
+                team_slug=t_slug,
+                blueprint_slug=saved_slug,
+                name=f"Saved {bp_slug}",
+                description="Round-trip check",
+            )
+            saved_team_tmpl = (Path(saved["blueprint_path"]) / "team_agents.md.tmpl").read_text(encoding="utf-8")
+            self.assertIn("{{TARGET_REPO_DISPLAY}}", saved_team_tmpl)
+            self.assertNotIn(ext_path, saved_team_tmpl)
+
     def test_projects_catalog_hierarchy_relationships_and_cli(self) -> None:
         self.assertFalse((self.root / "ultron" / "core" / "projects").exists())
 

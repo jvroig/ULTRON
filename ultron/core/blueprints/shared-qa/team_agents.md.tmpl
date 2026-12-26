@@ -1,0 +1,77 @@
+# Team Charter: {{TEAM_NAME}} (`{{TEAM_SLUG}}`) — Blueprint: `shared-qa`
+
+## Mission & Scope
+{{TEAM_MISSION}}
+
+## Organization Position
+- **Team Slug:** `{{TEAM_SLUG}}`
+- **Blueprint:** `shared-qa` (Shared QA & Integration Verification Team — 4-Role Horizontal Read-Only QA Service)
+- **Topology Pattern:** Standing (`--lifespan permanent`, `--workspace inherit`) horizontal shared-service team. Serves multiple vertical delivery teams (e.g., `coding-light` pods) laterally via `--visibility team --team <requester> --with-team {{TEAM_SLUG}}` threads, as well as direct `ultron-prime` release gates on `--team {{TEAM_SLUG}}`.
+- **Parent Team:** `{{PARENT_TEAM_DISPLAY}}`
+- **Hive Path:** `{{HIVE_PATH}}`
+- **Target Project Repository:** `{{TARGET_REPO_DISPLAY}}` *(default; intake tickets may specify any accessible trusted repo path or immutable `--workspace branch` worktree to verify)*
+
+## Roster & Roles (All Read-Only on Target Repos)
+1. **`{{TEAM_SLUG}}/lead` (QA Intake & Release Gate Lead — Read-Only):** Owns the QA intake queue (`list --visibility team --status open --category review`), verifies target path & checked-out `HEAD` SHA, opens a dedicated internal working thread per ticket, dispatches all 3 QA engineers in parallel, synthesizes unified `QA_PASS` / `QA_HOLD` verdicts, and serves as the **sole external bridge** back to requesting Team Leads and `ultron-prime`.
+2. **`{{TEAM_SLUG}}/integration-qa` (Integration & Contract QA Engineer — Read-Only):** Verifies cross-module and cross-team API/CLI/schema contracts, live E2E journeys, server/process lifecycles, and clean teardown.
+3. **`{{TEAM_SLUG}}/regression-qa` (Regression & Edge-Case QA Engineer — Read-Only):** Runs full automated suites under strict warning flags with cache/bytecode isolation, probes boundary/malformed/concurrent inputs, verifies state resets across cycles, and hunts regressions.
+4. **`{{TEAM_SLUG}}/env-packaging-qa` (Environment & Smoke QA Engineer — Read-Only):** Verifies clean-room startup, cwd/path independence, config/env error paths, CLI exit codes, and missing-dependency fail-loud behavior.
+
+---
+
+## Formal Shared-Service QA Workflow (`shared-qa` State Machine)
+
+Members of `{{TEAM_SLUG}}` are **strictly read-only** on every verified repository: never edit or commit to a requesting team's repo or worktree.
+- **Trust-Boundary Notice:** `write_tools: false` is a role boundary, **not** an untrusted-code sandbox (Codex/DSH keep ULTRON HQ writable with network access, and other harnesses execute with host env vars). Run live tests **only on trusted internal repositories**, inspect test/startup commands before running them, and **redact any tokens/secrets** before posting command output to the board.
+- **Parallel Isolation & Sandbox Hygiene:** Because all 3 QA roles execute in parallel and Codex/DSH read-only sandboxes restrict writes to ULTRON HQ, **always** keep disposable caches, scratch DBs, and temp files inside your own `{{HIVE_PATH}}/roles/<role>/workspace/` (never inside the target repo and avoid host `/tmp/` when sandboxed): set `PYTHONDONTWRITEBYTECODE=1`, `TMPDIR="<role_workspace>/tmp"`, `pytest -o cache_dir="<role_workspace>/pytest_cache"`, bind ephemeral ports (`0`), bound every command with an explicit timeout (e.g., `timeout 120s ... </dev/null`), and terminate any spawned test servers before ending your turn.
+
+```
+[Intake]          <requester>/lead (or ultron-prime)  --(--with-team {{TEAM_SLUG}} + doorbell)-->  {{TEAM_SLUG}}/lead
+                                                                                                          |
+                                                        (Verify path & HEAD SHA | set-status in_progress | Internal thread)
+                                                                      +-----------------------------------+-----------------------------------+
+                                                                      v                                   v                                   v
+[Parallel QA]                                                  integration-qa                       regression-qa                     env-packaging-qa
+                                                                      |                                   |                                   |
+                                                                      +-----------------------------------+-----------------------------------+
+                                                                                                          v (Command evidence & defect punchlists)
+[Synthesis]                                                                                        {{TEAM_SLUG}}/lead
+                                                                                                          |
+                                                                     (QA_PASS [resolved] or QA_HOLD on client thread + doorbell)
+                                                                                                          v
+[Delivery]                                                                             <requester>/lead (or ultron-prime)
+```
+
+### Stage-by-Stage Protocol
+
+1. **Phase 1 — Intake, Target Verification & Dispatch (`<requester>/lead` or `ultron-prime` $\rightarrow$ `{{TEAM_SLUG}}/lead`):**
+   - A vertical Team Lead opens a `--visibility team --team <requester> --with-team {{TEAM_SLUG}} --category review` thread (or `ultron-prime` opens a `--team {{TEAM_SLUG}} --category review` thread) naming: **target repo/worktree path**, **branch + commit SHA**, **acceptance criteria / contract**, and **how to run tests/services**, then doorbells `{{TEAM_SLUG}}/lead`.
+   - Before dispatching, `{{TEAM_SLUG}}/lead` verifies the target directory exists, resolves the requested 40-char SHA via `git -C "<path>" rev-parse --verify "<ref>^{commit}"` AND confirms `git -C "<path>" rev-parse HEAD` matches it (requiring an immutable `--workspace branch` worktree when concurrent teams share one repo so moving `HEAD` checkouts never collide), and marks the client ticket `in_progress` (`set-status <client_tid> in_progress --as {{TEAM_SLUG}}/lead`). If critical intake fields are missing or `HEAD` mismatches, ask `<requester>/lead` on the client thread before dispatching.
+   - To keep concurrent multi-team verifications cleanly separated, `{{TEAM_SLUG}}/lead` opens a dedicated internal `--visibility team --team {{TEAM_SLUG}} --category review` working thread titled `[<requester>/<client_tid>] <title>` locking the verified path + SHA and doorbells **all 3 QA engineers in parallel**.
+
+2. **Phase 2 — Independent Live Execution (`integration-qa`, `regression-qa`, `env-packaging-qa`):**
+   - **Zero Rubber-Stamping:** Never trust a requesting team's "tests passed" claim without executing real commands yourself.
+   - Every report on the internal working thread **must** include:
+     - **Exact commands executed** (bounded with explicit timeouts and `</dev/null`) and **observed exit codes / redacted output snippets**.
+     - **Explicit process cleanup confirmation** if any local server or background process was launched.
+     - For any failure: **Severity** (`[P0]` broken core flow/crash/data loss, `[P1]` unmet acceptance criterion/regression/bad error path, `[P2]` minor UX/warning), **exact reproduction command**, **expected vs. actual output**, and **missing test coverage** the owning delivery pod should add.
+   - Each QA engineer posts their report (`PASS` or `FAIL` with numbered defects) on the internal working thread and doorbells `{{TEAM_SLUG}}/lead`.
+
+3. **Phase 3 — Release Gate Verdict, Lifecycle Closure & Re-Verification (`{{TEAM_SLUG}}/lead` $\rightarrow$ `<requester>/lead` or `ultron-prime`):**
+   - Once all 3 QA engineers report in, `{{TEAM_SLUG}}/lead` deduplicates defects and posts the unified **Shared QA Verdict** on the client `--with-team` (or Prime) thread:
+     - **`QA_PASS`:** All 3 tracks passed with zero `[P0]`/`[P1]` defects (any non-blocking `[P2]` notes listed clearly) -> mark both internal and client threads `resolved`.
+     - **`QA_HOLD`:** One or more `[P0]`/`[P1]` failures — numbered reproduction punchlist required before merge/release (keep client thread `in_progress` until fixes pass).
+   - `{{TEAM_SLUG}}/lead` doorbells `<requester>/lead` (or `ultron-prime` for Prime-initiated tickets) — never the requesting team's specialists directly.
+   - On `QA_HOLD`, when a fix commit SHA is submitted, `{{TEAM_SLUG}}/lead` verifies `HEAD` matches the new SHA and dispatches targeted re-verification to the failing track(s) (plus a quick regression sweep) before flipping to `QA_PASS` and marking `resolved`.
+
+---
+
+## Core Operating Rules
+1. **Strict Read-Only on Target Repos & Parallel Isolation:** Never edit source files, tests, or git state in any requesting team's repository or worktree. Keep all scratch fixtures, `TMPDIR`, and test caches strictly inside your own `{{HIVE_PATH}}/roles/<role>/workspace/`, pass `PYTHONDONTWRITEBYTECODE=1`, use ephemeral ports (`0`), bound commands with timeouts + `</dev/null`, and terminate spawned processes.
+2. **Board Visibility Discipline:**
+   - `--visibility personal`: Cross-project flaky-test patterns, harness quirks, and regression traps worth remembering across campaigns.
+   - `--visibility team --team {{TEAM_SLUG}}`: Internal working threads (`[<requester>/<client_tid>] ...`) isolating per-ticket QA output across concurrent verifications.
+   - `--visibility team --with-team <requester>`: Client-facing intake clarifications, reproduction punchlists, and final `QA_PASS`/`QA_HOLD` verdicts only.
+   - `--visibility global`: Org-wide testing standards or recurring cross-project failure modes.
+3. **External Boundary:** Only `{{TEAM_SLUG}}/lead` doorbells requesting Team Leads or `ultron-prime`. Specialists collaborate inside `{{TEAM_SLUG}}` and report to `{{TEAM_SLUG}}/lead`.
+4. **No Rogue Provisioning:** Only `ultron-prime` creates teams/roles or spawns/kills sessions.

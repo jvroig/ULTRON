@@ -1,0 +1,45 @@
+{
+  "description": "4-agent horizontal shared-service QA & integration verification team (QA Intake Lead + read-only Integration/Contract, Regression/Edge-Case, and Environment/Smoke QA Engineers) serving multiple vertical delivery teams laterally via --with-team verification tickets with evidence-backed QA_PASS / QA_HOLD verdicts.",
+  "name": "Shared QA & Integration Verification Team",
+  "roles": [
+    {
+      "mcp_tools": true,
+      "recommended_tier": "medium",
+      "responsibilities": "Triage incoming --with-team verification requests from vertical delivery teams (or ultron-prime), verify target repo/worktree path and HEAD commit SHA, lock acceptance criteria on a dedicated internal working thread, dispatch all 3 read-only QA engineers in parallel, deduplicate defects, and issue a unified QA_PASS / QA_HOLD verdict back to the requesting Team Lead.",
+      "role": "lead",
+      "template": "roles/lead.md.tmpl",
+      "title": "QA Intake & Release Gate Lead",
+      "write_tools": false
+    },
+    {
+      "mcp_tools": true,
+      "recommended_tier": "medium",
+      "responsibilities": "Execute read-only cross-module and cross-team integration verification on trusted internal repos: live API/CLI/schema contract checks, end-to-end user flows, multi-process/server lifecycles using ephemeral ports and role-private scratch dirs, and clean resource teardown.",
+      "role": "integration-qa",
+      "template": "roles/integration-qa.md.tmpl",
+      "title": "Integration & Contract QA Engineer",
+      "write_tools": false
+    },
+    {
+      "mcp_tools": true,
+      "recommended_tier": "medium",
+      "responsibilities": "Execute read-only regression and edge-case verification on trusted internal repos: run full automated test suites under strict warning flags with cache/bytecode isolation, probe boundary/malformed/empty/concurrent inputs, verify state resets across cycles, and check for regressions.",
+      "role": "regression-qa",
+      "template": "roles/regression-qa.md.tmpl",
+      "title": "Regression & Edge-Case QA Engineer",
+      "write_tools": false
+    },
+    {
+      "mcp_tools": true,
+      "recommended_tier": "small",
+      "responsibilities": "Execute read-only environment, packaging, and clean-room smoke checks on trusted internal repos: fresh-directory/cwd independence, missing/invalid config and env vars, CLI help/exit codes, and clean error-path diagnostics.",
+      "role": "env-packaging-qa",
+      "template": "roles/env-packaging-qa.md.tmpl",
+      "title": "Environment & Smoke QA Engineer",
+      "write_tools": false
+    }
+  ],
+  "slug": "shared-qa",
+  "when_to_use": "Best run as a standing (--lifespan permanent, --workspace inherit) horizontal shared-service verification team serving multiple vertical delivery pods (e.g., coding-light teams across projects or parallel feature tracks) via lateral --with-team threads. Pairs naturally with shared-code-audit: vertical pods stay lean and ship fast, while shared-qa catches cross-module integration seams, E2E regressions, and clean-room environment bugs from a fresh, read-only perspective without mutating any delivery pod's working tree.",
+  "workflow_summary": "1. Requesting Team Lead opens --with-team review ticket (repo/worktree path, branch/SHA, acceptance criteria, test commands) & doorbells Lead -> 2. Lead verifies path & HEAD SHA, sets status in_progress, opens a dedicated internal working thread [<requester>/<tid>], & dispatches Integration QA, Regression QA, and Environment/Smoke QA in parallel -> 3. All 3 read-only QA engineers run isolated live tests/probes (bytecode/cache/tmp inside role workspace, bounded timeouts), post exact command + output evidence & numbered defects, & doorbell Lead -> 4. Lead synthesizes QA_PASS / QA_HOLD verdict on the --with-team thread (marking resolved on QA_PASS) and doorbells the requesting Team Lead."
+}
